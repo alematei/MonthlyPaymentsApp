@@ -1,0 +1,231 @@
+@page "/nomenclatoare"
+@inject FinanceApiClient Api
+
+<div class="tab-content">
+    <div class="nomenclator-grid">
+        <!-- Expense Categories -->
+        <div class="card">
+            <h3>Categorii Cheltuieli</h3>
+            <div class="form-row">
+                <input type="text" placeholder="Nume categorie" @bind="NewExpenseCategory.Name" />
+                <input type="text" placeholder="Descriere (optional)" @bind="NewExpenseCategory.Description" />
+                <button @onclick="AddExpenseCategory">Adauga</button>
+            </div>
+            <table class="data-table nomenclator-table">
+                <thead>
+                    <tr>
+                        <th>Nume</th>
+                        <th>Descriere</th>
+                        <th>Actiuni</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var category in ExpenseCategories)
+                    {
+                        <tr>
+                            @if (EditingExpenseCategoryId == category.Id)
+                            {
+                                <td>
+                                    <input type="text" class="inline-edit" @bind="EditingExpenseCategory.Name" />
+                                </td>
+                                <td>
+                                    <input type="text" class="inline-edit" @bind="EditingExpenseCategory.Description" />
+                                </td>
+                                <td class="actions">
+                                    <button class="btn-save" @onclick="SaveExpenseCategory">Salveaza</button>
+                                    <button class="btn-secondary-small" @onclick="CancelEditExpenseCategory">Anuleaza</button>
+                                </td>
+                            }
+                            else
+                            {
+                                <td>
+                                    @category.Name
+                                    @if (category.IsDefault)
+                                    {
+                                        <span class="badge-default">implicit</span>
+                                    }
+                                </td>
+                                <td>@category.Description</td>
+                                <td class="actions">
+                                    <button class="btn-edit" @onclick="() => EditExpenseCategory(category)">Editeaza</button>
+                                    <button class="btn-delete" @onclick="() => DeleteExpenseCategory(category.Id)">Sterge</button>
+                                </td>
+                            }
+                        </tr>
+                    }
+                    @if (!ExpenseCategories.Any())
+                    {
+                        <tr><td colspan="3" class="empty">Nu exista categorii</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Income Categories -->
+        <div class="card">
+            <h3>Categorii Venituri</h3>
+            <div class="form-row">
+                <input type="text" placeholder="Nume categorie" @bind="NewIncomeCategory.Name" />
+                <input type="text" placeholder="Descriere (optional)" @bind="NewIncomeCategory.Description" />
+                <button @onclick="AddIncomeCategory">Adauga</button>
+            </div>
+            <table class="data-table nomenclator-table">
+                <thead>
+                    <tr>
+                        <th>Nume</th>
+                        <th>Descriere</th>
+                        <th>Actiuni</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var category in IncomeCategories)
+                    {
+                        <tr>
+                            @if (EditingIncomeCategoryId == category.Id)
+                            {
+                                <td>
+                                    <input type="text" class="inline-edit" @bind="EditingIncomeCategory.Name" />
+                                </td>
+                                <td>
+                                    <input type="text" class="inline-edit" @bind="EditingIncomeCategory.Description" />
+                                </td>
+                                <td class="actions">
+                                    <button class="btn-save" @onclick="SaveIncomeCategory">Salveaza</button>
+                                    <button class="btn-secondary-small" @onclick="CancelEditIncomeCategory">Anuleaza</button>
+                                </td>
+                            }
+                            else
+                            {
+                                <td>
+                                    @category.Name
+                                    @if (category.IsDefault)
+                                    {
+                                        <span class="badge-default">implicit</span>
+                                    }
+                                </td>
+                                <td>@category.Description</td>
+                                <td class="actions">
+                                    <button class="btn-edit" @onclick="() => EditIncomeCategory(category)">Editeaza</button>
+                                    <button class="btn-delete" @onclick="() => DeleteIncomeCategory(category.Id)">Sterge</button>
+                                </td>
+                            }
+                        </tr>
+                    }
+                    @if (!IncomeCategories.Any())
+                    {
+                        <tr><td colspan="3" class="empty">Nu exista categorii</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </div>
+</div>
+
+@code {
+    private List<ExpenseCategory> ExpenseCategories = new();
+    private List<IncomeCategory> IncomeCategories = new();
+
+    private ExpenseCategory NewExpenseCategory = new();
+    private IncomeCategory NewIncomeCategory = new();
+
+    // Edit state for expense categories
+    private int? EditingExpenseCategoryId;
+    private ExpenseCategory EditingExpenseCategory = new();
+
+    // Edit state for income categories
+    private int? EditingIncomeCategoryId;
+    private IncomeCategory EditingIncomeCategory = new();
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadData();
+    }
+
+    private async Task LoadData()
+    {
+        ExpenseCategories = await Api.GetExpenseCategoriesAsync();
+        IncomeCategories = await Api.GetIncomeCategoriesAsync();
+    }
+
+    // Expense Category methods
+    private async Task AddExpenseCategory()
+    {
+        if (string.IsNullOrWhiteSpace(NewExpenseCategory.Name)) return;
+
+        await Api.CreateExpenseCategoryAsync(NewExpenseCategory);
+        NewExpenseCategory = new();
+        await LoadData();
+    }
+
+    private void EditExpenseCategory(ExpenseCategory category)
+    {
+        EditingExpenseCategoryId = category.Id;
+        EditingExpenseCategory = new ExpenseCategory
+        {
+            Id = category.Id,
+            Name = category.Name,
+            Description = category.Description
+        };
+    }
+
+    private void CancelEditExpenseCategory()
+    {
+        EditingExpenseCategoryId = null;
+    }
+
+    private async Task SaveExpenseCategory()
+    {
+        if (EditingExpenseCategoryId == null || string.IsNullOrWhiteSpace(EditingExpenseCategory.Name)) return;
+
+        await Api.UpdateExpenseCategoryAsync(EditingExpenseCategoryId.Value, EditingExpenseCategory);
+        EditingExpenseCategoryId = null;
+        await LoadData();
+    }
+
+    private async Task DeleteExpenseCategory(int id)
+    {
+        await Api.DeleteExpenseCategoryAsync(id);
+        await LoadData();
+    }
+
+    // Income Category methods
+    private async Task AddIncomeCategory()
+    {
+        if (string.IsNullOrWhiteSpace(NewIncomeCategory.Name)) return;
+
+        await Api.CreateIncomeCategoryAsync(NewIncomeCategory);
+        NewIncomeCategory = new();
+        await LoadData();
+    }
+
+    private void EditIncomeCategory(IncomeCategory category)
+    {
+        EditingIncomeCategoryId = category.Id;
+        EditingIncomeCategory = new IncomeCategory
+        {
+            Id = category.Id,
+            Name = category.Name,
+            Description = category.Description
+        };
+    }
+
+    private void CancelEditIncomeCategory()
+    {
+        EditingIncomeCategoryId = null;
+    }
+
+    private async Task SaveIncomeCategory()
+    {
+        if (EditingIncomeCategoryId == null || string.IsNullOrWhiteSpace(EditingIncomeCategory.Name)) return;
+
+        await Api.UpdateIncomeCategoryAsync(EditingIncomeCategoryId.Value, EditingIncomeCategory);
+        EditingIncomeCategoryId = null;
+        await LoadData();
+    }
+
+    private async Task DeleteIncomeCategory(int id)
+    {
+        await Api.DeleteIncomeCategoryAsync(id);
+        await LoadData();
+    }
+}

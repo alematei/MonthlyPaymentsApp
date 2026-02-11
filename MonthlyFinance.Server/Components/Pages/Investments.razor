@@ -1,0 +1,1937 @@
+@page "/investments"
+@using MonthlyFinance.Server.Enums
+@using MonthlyFinance.Server.Models
+@using MonthlyFinance.Server.Services.ImportingExternalData
+@using Microsoft.AspNetCore.Components.Forms
+@inject FinanceApiClient Api
+@inject ITradevilleWebSocketService TradevilleService
+@inject ITrading212Service Trading212Service
+@inject IXTBService XTBService
+@implements IDisposable
+
+<div class="tab-content">
+    <!-- Adauga Investitie - Always visible -->
+    <div class="card">
+        <h3>Adauga Investitie</h3>
+        <div class="form-row">
+            <select @bind="NewInvestment.Type">
+                <option value="">Tip</option>
+                <option value="ETF">ETF</option>
+                <option value="Actiuni">Actiuni</option>
+                <option value="Crypto">Crypto</option>
+                <option value="Depozit">Depozit</option>
+                <option value="Altele">Altele</option>
+            </select>
+            <input type="text" placeholder="Nume" @bind="NewInvestment.Name" />
+            <input type="number" placeholder="Suma" @bind="NewInvestment.Amount" />
+            <select @bind="NewInvestment.Currency">
+                <option value="RON">RON</option>
+                <option value="EUR">EUR</option>
+                <option value="USD">USD</option>
+            </select>
+            <button @onclick="AddInvestment">Adauga</button>
+        </div>
+    </div>
+
+    <!-- Lista Investitii - Always visible -->
+    <div class="card">
+        <h3>Lista Investitii</h3>
+        <table class="data-table investments-table">
+            <thead>
+                <tr>
+                    <th>Platforma</th>
+                    <th>Tip</th>
+                    <th>Nume</th>
+                    <th>Suma Investita</th>
+                    <th>Valoare Curenta</th>
+                    <th>Profit/Pierdere</th>
+                    <th>Profit %</th>
+                    <th>Data Ultimei Actualizari</th>
+                    <th>Actiuni</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var inv in InvestmentsList)
+                {
+                    var currentValue = inv.CurrentValue ?? inv.Amount;
+                    var ronCurrentValue = inv.RonCurrentValue ?? inv.RonAmount ?? inv.Amount;
+                    var profitLoss = inv.ProfitAmount ?? (currentValue - inv.Amount);
+                    var ronProfitLoss = inv.RonProfitAmount ?? (ronCurrentValue - (inv.RonAmount ?? inv.Amount));
+                    var profitPercent = inv.ProfitPercentage ?? (inv.Amount > 0 ? ((currentValue - inv.Amount) / inv.Amount * 100) : 0);
+                    <tr>
+                        <td>@(inv.OnPlatform?.ToString() ?? "-")</td>
+                        <td>@inv.Type</td>
+                        <td>@inv.Name</td>
+                        <td class="value">@FormatCurrency(inv.Amount) @inv.Currency<br/><span class="ron-value">(@FormatCurrency(inv.RonAmount ?? inv.Amount) RON)</span></td>
+                        <td class="value">@FormatCurrency(currentValue) @inv.Currency<br/><span class="ron-value">(@FormatCurrency(ronCurrentValue) RON)</span></td>
+                        <td class="value @(profitLoss >= 0 ? "positive" : "negative")">@FormatCurrency(profitLoss) @inv.Currency<br/><span class="ron-value @(ronProfitLoss >= 0 ? "positive" : "negative")">(@FormatCurrency(ronProfitLoss) RON)</span></td>
+                        <td class="value @(profitPercent >= 0 ? "positive" : "negative")">@FormatPercent(profitPercent)</td>
+                        <td>@(inv.LastSyncDate?.ToString("dd.MM.yyyy HH:mm") ?? "-")</td>
+                        <td class="actions"><button class="btn-delete" @onclick="() => DeleteInvestment(inv.Id)">Sterge</button></td>
+                    </tr>
+                }
+                @if (!InvestmentsList.Any())
+                {
+                    <tr><td colspan="9" class="empty">Nu exista investitii</td></tr>
+                }
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td colspan="4"><strong>PORTOFOLIU TOTAL (RON)</strong></td>
+                    <td colspan="5" class="value investment"><strong>@FormatCurrency(RonPortfolioValue) RON</strong></td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+
+    <!-- Platform Selector -->
+    <div class="card">
+        <div class="platform-selector">
+            <label>Platforme:</label>
+            <select @bind="SelectedPlatform">
+                <option value="">-- Selecteaza platforma --</option>
+                <option value="tradeville">Tradeville</option>
+                <option value="trading212">Trading212</option>
+                <option value="xtb">XTB</option>
+            </select>
+        </div>
+    </div>
+
+    @if (SelectedPlatform == "tradeville")
+    {
+        <!-- Tradeville Content -->
+        <div class="card">
+            <h3>Tradeville Connection</h3>
+            <div class="connection-status">
+                <span class="status-indicator @(TradevilleService.IsLoggedIn ? "connected" : "disconnected")"></span>
+                <span>Status: @(TradevilleService.IsLoggedIn ? "Conectat" : "Deconectat")</span>
+                @if (TradevilleService.IsLoggedIn)
+                {
+                    <span class="logged-in-badge">Autentificat: @TradevilleService.LoggedInUser</span>
+                }
+            </div>
+            @if (!string.IsNullOrEmpty(TvErrorMessage) && !TvShowLoginDialog)
+            {
+                <div class="error-message">@TvErrorMessage</div>
+            }
+            <div class="form-row">
+                @if (!TradevilleService.IsLoggedIn)
+                {
+                    <button @onclick="TvOpenLoginDialog">Conecteaza</button>
+                }
+                else
+                {
+                    <button class="btn-secondary" @onclick="TvDisconnect">Deconecteaza</button>
+                }
+            </div>
+        </div>
+
+        @if (TradevilleService.IsLoggedIn)
+        {
+            <div class="card">
+                <h3>Portofoliu</h3>
+                <div class="form-row">
+                    <button @onclick="TvLoadPortfolio" disabled="@TvIsLoadingPortfolio">
+                        @(TvIsLoadingPortfolio ? "Se incarca..." : "Incarca Portofoliu")
+                    </button>
+                </div>
+
+                @if (TvPortfolioItems.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Simbol</th>
+                                <th>Cantitate</th>
+                                <th>Pret Mediu</th>
+                                <th>Pret Piata</th>
+                                <th>Valoare</th>
+                                <th>Profit/Pierdere</th>
+                                <th>%</th>
+                                <th>Valuta</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in TvPortfolioItems.Where(p => p.PType == "A"))
+                            {
+                                <tr>
+                                    <td><strong>@item.Symbol</strong></td>
+                                    <td class="text-right">@item.Quantity.ToString("N0")</td>
+                                    <td class="text-right">@item.AvgPrice.ToString("N4")</td>
+                                    <td class="text-right">@item.MarketPrice.ToString("N4")</td>
+                                    <td class="text-right">@item.TotalValue.ToString("N2")</td>
+                                    <td class="text-right @(item.ProfitLoss >= 0 ? "income" : "expense")">
+                                        @item.ProfitLoss.ToString("N2")
+                                    </td>
+                                    <td class="text-right @(item.ProfitLossPercent >= 0 ? "income" : "expense")">
+                                        @item.ProfitLossPercent.ToString("N2")%
+                                    </td>
+                                    <td>@item.Currency</td>
+                                </tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <td colspan="4"><strong>TOTAL</strong></td>
+                                <td class="text-right"><strong>@TvPortfolioItems.Where(p => p.PType == "A").Sum(p => p.TotalValue).ToString("N2")</strong></td>
+                                <td class="text-right @(TvTotalProfitLoss >= 0 ? "income" : "expense")">
+                                    <strong>@TvTotalProfitLoss.ToString("N2")</strong>
+                                </td>
+                                <td colspan="2"></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+
+                    @if (TvPortfolioItems.Any(p => p.PType == "B"))
+                    {
+                        <h4 style="margin-top: 16px;">Cash</h4>
+                        <table class="data-table">
+                            <thead>
+                                <tr>
+                                    <th>Valuta</th>
+                                    <th>Suma</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var item in TvPortfolioItems.Where(p => p.PType == "B"))
+                                {
+                                    <tr>
+                                        <td>@item.Symbol</td>
+                                        <td class="text-right income">@item.Quantity.ToString("N2")</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    }
+                }
+                else if (!TvIsLoadingPortfolio && TvPortfolioLoaded)
+                {
+                    <p class="empty">Nu exista pozitii in portofoliu</p>
+                }
+            </div>
+
+            <div class="card">
+                <h3>Activitate</h3>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Data Inceput</label>
+                        <input type="text" @bind="TvActivityStartDate" placeholder="1jan24" />
+                    </div>
+                    <div class="form-group">
+                        <label>Data Sfarsit</label>
+                        <input type="text" @bind="TvActivityEndDate" placeholder="31dec24" />
+                    </div>
+                    <div class="form-group">
+                        <label>Simbol (optional)</label>
+                        <input type="text" @bind="TvActivitySymbol" placeholder="BRD" />
+                    </div>
+                    <button @onclick="TvLoadActivity" disabled="@TvIsLoadingActivity">
+                        @(TvIsLoadingActivity ? "Se incarca..." : "Incarca Activitate")
+                    </button>
+                </div>
+
+                @if (TvActivityItems.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Data</th>
+                                <th>Tip</th>
+                                <th>Simbol</th>
+                                <th>Cantitate</th>
+                                <th>Pret</th>
+                                <th>Valoare</th>
+                                <th>Comision</th>
+                                <th>Cash</th>
+                                <th>Profit</th>
+                                <th>Nota</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in TvActivityItems.OrderByDescending(a => a.Date))
+                            {
+                                <tr>
+                                    <td>@item.Date.ToString("dd.MM.yyyy")</td>
+                                    <td>@item.OpType</td>
+                                    <td><strong>@item.Symbol</strong></td>
+                                    <td class="text-right">@item.Quantity.ToString("N0")</td>
+                                    <td class="text-right">@item.Price.ToString("N4")</td>
+                                    <td class="text-right">@item.TotalValue.ToString("N2")</td>
+                                    <td class="text-right">@item.Commission.ToString("N2")</td>
+                                    <td class="text-right @(item.CashAmmount >= 0 ? "income" : "expense")">@item.CashAmmount.ToString("N2")</td>
+                                    <td class="text-right @(item.Profit >= 0 ? "income" : "expense")">@item.Profit.ToString("N2")</td>
+                                    <td>@item.Note</td>
+                                </tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <td colspan="6"><strong>TOTAL</strong></td>
+                                <td class="text-right"><strong>@TvActivityItems.Sum(a => a.Commission).ToString("N2")</strong></td>
+                                <td class="text-right @(TvActivityItems.Sum(a => a.CashAmmount) >= 0 ? "income" : "expense")">
+                                    <strong>@TvActivityItems.Sum(a => a.CashAmmount).ToString("N2")</strong>
+                                </td>
+                                <td class="text-right @(TvActivityItems.Sum(a => a.Profit) >= 0 ? "income" : "expense")">
+                                    <strong>@TvActivityItems.Sum(a => a.Profit).ToString("N2")</strong>
+                                </td>
+                                <td></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                }
+                else if (!TvIsLoadingActivity && TvActivityLoaded)
+                {
+                    <p class="empty">Nu exista activitate in perioada selectata</p>
+                }
+            </div>
+
+            <div class="card">
+                <h3>Ordine</h3>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label>Simbol (optional)</label>
+                        <input type="text" @bind="TvOrdersSymbol" placeholder="BRD" />
+                    </div>
+                    <button @onclick="TvLoadOrders" disabled="@TvIsLoadingOrders">
+                        @(TvIsLoadingOrders ? "Se incarca..." : "Incarca Ordine")
+                    </button>
+                </div>
+
+                @if (TvOrderItems.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Simbol</th>
+                                <th>Data</th>
+                                <th>Pret</th>
+                                <th>Volum</th>
+                                <th>Tranzactii</th>
+                                <th>Bid Q</th>
+                                <th>Bid</th>
+                                <th>Ask</th>
+                                <th>Ask Q</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in TvOrderItems.OrderByDescending(o => o.Date))
+                            {
+                                <tr>
+                                    <td><strong>@item.Symbol</strong></td>
+                                    <td>@item.Date.ToString("dd.MM.yyyy")</td>
+                                    <td class="text-right">@item.Price.ToString("N4")</td>
+                                    <td class="text-right">@item.Volume.ToString("N0")</td>
+                                    <td class="text-right">@item.Trades</td>
+                                    <td class="text-right">@item.BidQ.ToString("N0")</td>
+                                    <td class="text-right">@item.Bid.ToString("N4")</td>
+                                    <td class="text-right">@item.Ask.ToString("N4")</td>
+                                    <td class="text-right">@item.AskQ.ToString("N0")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+                else if (!TvIsLoadingOrders && TvOrdersLoaded)
+                {
+                    <p class="empty">Nu exista ordine</p>
+                }
+            </div>
+
+            <div class="card">
+                <h3>Trimite Comanda</h3>
+                <div class="form-group">
+                    <label>Comanda JSON</label>
+                    <textarea @bind="TvCommandText" rows="4" placeholder='{"cmd":"...","prm":{...}}'></textarea>
+                </div>
+                <div class="form-row">
+                    <button @onclick="TvSendCommand" disabled="@string.IsNullOrWhiteSpace(TvCommandText)">Trimite</button>
+                    <button class="btn-secondary" @onclick="TvClearMessages">Sterge Log</button>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>Comenzi Rapide</h3>
+                <div class="quick-commands">
+                    <button class="btn-small" @onclick="TvLoadPortfolio">Portofoliu</button>
+                    <button class="btn-small" @onclick="TvLoadActivity">Activitate</button>
+                    <button class="btn-small" @onclick="TvLoadOrders">Ordine</button>
+                    <button class="btn-small" @onclick='() => TvSendQuickCommand("{\"cmd\":\"FXBNR\",\"prm\":{\"ccy\":\"EUR\",\"dstart\":\"1dec24\",\"dend\":\"31dec24\"}}")'>Curs EUR</button>
+                    <button class="btn-small" @onclick='() => TvSendQuickCommand("{\"cmd\":\"SearchSymbol\",\"prm\":{\"search\":\"BRD\"}}")'>Cauta BRD</button>
+                </div>
+            </div>
+        }
+
+        <div class="card">
+            <h3>Mesaje (@TvMessages.Count)</h3>
+            <div class="messages-container">
+                @foreach (var msg in TvMessages.AsEnumerable().Reverse())
+                {
+                    <div class="message @msg.Type">
+                        <span class="timestamp">@msg.Timestamp.ToString("HH:mm:ss.fff")</span>
+                        <span class="direction">@msg.Direction</span>
+                        <pre class="content">@msg.Content</pre>
+                    </div>
+                }
+                @if (!TvMessages.Any())
+                {
+                    <div class="empty">Nu exista mesaje</div>
+                }
+            </div>
+        </div>
+
+    }
+
+    @if (TvShowLoginDialog)
+    {
+        <div class="dialog-overlay" @onclick="TvCloseLoginDialog">
+            <div class="dialog" @onclick:stopPropagation="true">
+                <div class="dialog-header">
+                    <h3>Conectare Tradeville</h3>
+                    <button class="dialog-close" @onclick="TvCloseLoginDialog">&times;</button>
+                </div>
+                <div class="dialog-body">
+                    @if (!string.IsNullOrEmpty(TvErrorMessage))
+                    {
+                        <div class="error-message dialog-error">@TvErrorMessage</div>
+                    }
+                    <div class="form-group">
+                        <label>Utilizator</label>
+                        <input type="text" @bind="TvUsername" placeholder="Cod utilizator" />
+                    </div>
+                    <div class="form-group">
+                        <label>Parola</label>
+                        <input type="password" @bind="TvPassword" placeholder="Parola" />
+                    </div>
+                </div>
+                <div class="dialog-footer">
+                    <button @onclick="TvConnectAndLogin" disabled="@(TvIsConnecting || string.IsNullOrWhiteSpace(TvUsername) || string.IsNullOrWhiteSpace(TvPassword))">
+                        @(TvIsConnecting ? "Se conecteaza..." : "Conecteaza")
+                    </button>
+                    <button class="btn-secondary" @onclick="TvCloseLoginDialog">Anuleaza</button>
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (SelectedPlatform == "trading212")
+    {
+        <!-- Trading212 Content -->
+        <div class="card">
+            <h3>Trading212 API</h3>
+            <div class="connection-status">
+                <span class="status-indicator @(Trading212Service.IsConfigured ? "connected" : "disconnected")"></span>
+                <span>Status: @(Trading212Service.IsConfigured ? "Configurat" : "Neconfigurat")</span>
+                @if (Trading212Service.IsConfigured)
+                {
+                    <span class="logged-in-badge">Mediu: @Trading212Service.Environment</span>
+                }
+            </div>
+
+            @if (!Trading212Service.IsConfigured)
+            {
+                <div class="form-group">
+                    <label>API Key</label>
+                    <input type="text" @bind="T212ApiKey" placeholder="API Key" />
+                </div>
+                <div class="form-group">
+                    <label>API Secret</label>
+                    <input type="password" @bind="T212ApiSecret" placeholder="API Secret" />
+                </div>
+                <div class="form-group">
+                    <label>
+                        <input type="checkbox" @bind="T212UseLiveEnvironment" />
+                        Mediu Live (real money)
+                    </label>
+                </div>
+                <div class="form-row">
+                    <button @onclick="T212Configure" disabled="@(string.IsNullOrWhiteSpace(T212ApiKey) || string.IsNullOrWhiteSpace(T212ApiSecret))">
+                        Configureaza
+                    </button>
+                </div>
+            }
+            else
+            {
+                <div class="form-row">
+                    <button class="btn-secondary" @onclick="T212ClearConfiguration">Deconecteaza</button>
+                </div>
+            }
+        </div>
+
+        @if (Trading212Service.IsConfigured)
+        {
+            <div class="card">
+                <h3>Sumar Cont</h3>
+                <div class="form-row">
+                    <button @onclick="T212LoadAccountSummary" disabled="@T212IsLoadingAccount">
+                        @(T212IsLoadingAccount ? "Se incarca..." : "Incarca Sumar")
+                    </button>
+                </div>
+
+                @if (T212AccountSummary != null)
+                {
+                    <div class="summary-grid">
+                        <div class="summary-item">
+                            <span class="label">ID Cont</span>
+                            <span class="value">@T212AccountSummary.Id</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="label">Valuta</span>
+                            <span class="value">@T212AccountSummary.Currency</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="label">Valoare Totala</span>
+                            <span class="value">@T212AccountSummary.TotalValue.ToString("N2") @T212AccountSummary.Currency</span>
+                        </div>
+                        @if (T212AccountSummary.Cash != null)
+                        {
+                            <div class="summary-item">
+                                <span class="label">Cash Disponibil</span>
+                                <span class="value income">@T212AccountSummary.Cash.AvailableToTrade.ToString("N2")</span>
+                            </div>
+                            <div class="summary-item">
+                                <span class="label">Cash in Pies</span>
+                                <span class="value">@T212AccountSummary.Cash.InPies.ToString("N2")</span>
+                            </div>
+                        }
+                        @if (T212AccountSummary.Investments != null)
+                        {
+                            <div class="summary-item">
+                                <span class="label">Valoare Investitii</span>
+                                <span class="value">@T212AccountSummary.Investments.CurrentValue.ToString("N2")</span>
+                            </div>
+                            <div class="summary-item">
+                                <span class="label">Cost Total</span>
+                                <span class="value">@T212AccountSummary.Investments.TotalCost.ToString("N2")</span>
+                            </div>
+                            <div class="summary-item">
+                                <span class="label">P/L Nerealizat</span>
+                                <span class="value @(T212AccountSummary.Investments.UnrealizedProfitLoss >= 0 ? "income" : "expense")">
+                                    @T212AccountSummary.Investments.UnrealizedProfitLoss.ToString("N2")
+                                </span>
+                            </div>
+                            <div class="summary-item">
+                                <span class="label">P/L Realizat</span>
+                                <span class="value @(T212AccountSummary.Investments.RealizedProfitLoss >= 0 ? "income" : "expense")">
+                                    @T212AccountSummary.Investments.RealizedProfitLoss.ToString("N2")
+                                </span>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+
+            <div class="card">
+                <h3>Pozitii</h3>
+                <div class="form-row">
+                    <button @onclick="T212LoadPositions" disabled="@T212IsLoadingPositions">
+                        @(T212IsLoadingPositions ? "Se incarca..." : "Incarca Pozitii")
+                    </button>
+                </div>
+
+                @if (T212Positions.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Ticker</th>
+                                <th>Nume</th>
+                                <th>Cantitate</th>
+                                <th>Pret Mediu</th>
+                                <th>Pret Curent</th>
+                                <th>Valoare</th>
+                                <th>P/L</th>
+                                <th>%</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var pos in T212Positions)
+                            {
+                                <tr>
+                                    <td><strong>@pos.Instrument?.Ticker</strong></td>
+                                    <td>@pos.Instrument?.Name</td>
+                                    <td class="text-right">@pos.Quantity.ToString("N4")</td>
+                                    <td class="text-right">@pos.AveragePricePaid.ToString("N4")</td>
+                                    <td class="text-right">@pos.CurrentPrice.ToString("N4")</td>
+                                    <td class="text-right">@pos.TotalValue.ToString("N2")</td>
+                                    <td class="text-right @(pos.ProfitLoss >= 0 ? "income" : "expense")">
+                                        @pos.ProfitLoss.ToString("N2")
+                                    </td>
+                                    <td class="text-right @(pos.ProfitLossPercent >= 0 ? "income" : "expense")">
+                                        @pos.ProfitLossPercent.ToString("N2")%
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <td colspan="5"><strong>TOTAL</strong></td>
+                                <td class="text-right"><strong>@T212Positions.Sum(p => p.TotalValue).ToString("N2")</strong></td>
+                                <td class="text-right @(T212Positions.Sum(p => p.ProfitLoss) >= 0 ? "income" : "expense")">
+                                    <strong>@T212Positions.Sum(p => p.ProfitLoss).ToString("N2")</strong>
+                                </td>
+                                <td></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                }
+                else if (!T212IsLoadingPositions && T212PositionsLoaded)
+                {
+                    <p class="empty">Nu exista pozitii deschise</p>
+                }
+            </div>
+
+            <div class="card">
+                <h3>Dividende</h3>
+                <div class="form-row">
+                    <button @onclick="T212LoadDividends" disabled="@T212IsLoadingDividends">
+                        @(T212IsLoadingDividends ? "Se incarca..." : "Incarca Dividende")
+                    </button>
+                </div>
+
+                @if (T212Dividends.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Data</th>
+                                <th>Ticker</th>
+                                <th>Cantitate</th>
+                                <th>Suma/Actiune</th>
+                                <th>Suma Totala</th>
+                                <th>Valuta</th>
+                                <th>Tip</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var div in T212Dividends.OrderByDescending(d => d.PaidOn).Take(50))
+                            {
+                                <tr>
+                                    <td>@div.PaidOn.ToString("dd.MM.yyyy")</td>
+                                    <td><strong>@div.Ticker</strong></td>
+                                    <td class="text-right">@div.Quantity.ToString("N4")</td>
+                                    <td class="text-right">@div.GrossAmountPerShare.ToString("N4")</td>
+                                    <td class="text-right income">@div.Amount.ToString("N2")</td>
+                                    <td>@div.Currency</td>
+                                    <td>@div.Type</td>
+                                </tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <td colspan="4"><strong>TOTAL (@T212Dividends.Count dividende)</strong></td>
+                                <td class="text-right income"><strong>@T212Dividends.Sum(d => d.Amount).ToString("N2")</strong></td>
+                                <td colspan="2"></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                }
+                else if (!T212IsLoadingDividends && T212DividendsLoaded)
+                {
+                    <p class="empty">Nu exista dividende</p>
+                }
+            </div>
+
+            <div class="card">
+                <h3>Tranzactii</h3>
+                <div class="form-row">
+                    <button @onclick="T212LoadTransactions" disabled="@T212IsLoadingTransactions">
+                        @(T212IsLoadingTransactions ? "Se incarca..." : "Incarca Tranzactii")
+                    </button>
+                </div>
+
+                @if (T212Transactions.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Data</th>
+                                <th>Tip</th>
+                                <th>Suma</th>
+                                <th>Valuta</th>
+                                <th>Referinta</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var tx in T212Transactions.OrderByDescending(t => t.DateTime).Take(50))
+                            {
+                                <tr>
+                                    <td>@tx.DateTime.ToString("dd.MM.yyyy HH:mm")</td>
+                                    <td>@tx.Type</td>
+                                    <td class="text-right @(tx.Amount >= 0 ? "income" : "expense")">
+                                        @tx.Amount.ToString("N2")
+                                    </td>
+                                    <td>@tx.Currency</td>
+                                    <td class="reference">@tx.Reference</td>
+                                </tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <td colspan="2"><strong>TOTAL (@T212Transactions.Count tranzactii)</strong></td>
+                                <td class="text-right @(T212Transactions.Sum(t => t.Amount) >= 0 ? "income" : "expense")">
+                                    <strong>@T212Transactions.Sum(t => t.Amount).ToString("N2")</strong>
+                                </td>
+                                <td colspan="2"></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                }
+                else if (!T212IsLoadingTransactions && T212TransactionsLoaded)
+                {
+                    <p class="empty">Nu exista tranzactii</p>
+                }
+            </div>
+
+            <div class="card">
+                <h3>Istoric Ordine</h3>
+                <div class="form-row">
+                    <button @onclick="T212LoadHistoricalOrders" disabled="@T212IsLoadingOrders">
+                        @(T212IsLoadingOrders ? "Se incarca..." : "Incarca Istoric Ordine")
+                    </button>
+                </div>
+
+                @if (T212HistoricalOrders.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Data</th>
+                                <th>Ticker</th>
+                                <th>Tip</th>
+                                <th>Side</th>
+                                <th>Cantitate</th>
+                                <th>Pret</th>
+                                <th>Valoare</th>
+                                <th>Status</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var order in T212HistoricalOrders.OrderByDescending(o => o.Order?.CreatedAt).Take(50))
+                            {
+                                <tr>
+                                    <td>@order.Order?.CreatedAt.ToString("dd.MM.yyyy HH:mm")</td>
+                                    <td><strong>@order.Order?.Ticker</strong></td>
+                                    <td>@order.Order?.Type</td>
+                                    <td class="@(order.Order?.Side == "BUY" ? "income" : "expense")">@order.Order?.Side</td>
+                                    <td class="text-right">@order.Fill?.Quantity.ToString("N4")</td>
+                                    <td class="text-right">@order.Fill?.Price.ToString("N4")</td>
+                                    <td class="text-right">@order.Fill?.WalletImpact?.NetValue.ToString("N2")</td>
+                                    <td>@order.Order?.Status</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    <p class="info">Afisate primele 50 din @T212HistoricalOrders.Count ordine</p>
+                }
+                else if (!T212IsLoadingOrders && T212OrdersLoaded)
+                {
+                    <p class="empty">Nu exista ordine in istoric</p>
+                }
+            </div>
+        }
+
+        @if (!string.IsNullOrEmpty(T212ErrorMessage))
+        {
+            <div class="card error-card">
+                <p>@T212ErrorMessage</p>
+            </div>
+        }
+    }
+    else if (SelectedPlatform == "xtb")
+    {
+        <!-- XTB Content -->
+        <div class="card">
+            <h3>XTB Import</h3>
+            <div class="form-group">
+                <label>Selecteaza fisier Excel (.xlsx)</label>
+                <InputFile OnChange="XtbOnFileSelected" accept=".xlsx,.xls" />
+                @if (XtbSelectedFile != null)
+                {
+                    <span class="file-info">@XtbSelectedFile.Name (@XtbFormatFileSize(XtbSelectedFile.Size))</span>
+                }
+            </div>
+            <div class="form-row">
+                <button @onclick="XtbUploadAndImport" disabled="@(XtbIsLoading || XtbSelectedFile == null)">
+                    @(XtbIsLoading ? "Se importa..." : "Importa")
+                </button>
+                @if (XtbImportResult != null)
+                {
+                    <button class="btn-secondary" @onclick="XtbClearData">Sterge Date</button>
+                }
+            </div>
+        </div>
+
+        @if (!string.IsNullOrEmpty(XtbErrorMessage))
+        {
+            <div class="card error-card">
+                <p>@XtbErrorMessage</p>
+            </div>
+        }
+
+        @if (XtbImportResult != null && XtbImportResult.Success)
+        {
+            <div class="card">
+                <h3>Sumar Import</h3>
+                <div class="summary-grid">
+                    <div class="summary-item">
+                        <span class="label">Operatiuni</span>
+                        <span class="value">@XtbImportResult.CashOperations.Count</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Depuneri</span>
+                        <span class="value income">@XtbImportResult.TotalDeposits.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Retrageri</span>
+                        <span class="value expense">@XtbImportResult.TotalWithdrawals.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Cumparari Actiuni</span>
+                        <span class="value expense">@XtbImportResult.TotalStockPurchases.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Vanzari Actiuni</span>
+                        <span class="value income">@XtbImportResult.TotalStockSales.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Dobanda</span>
+                        <span class="value income">@XtbImportResult.TotalInterest.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Dividende</span>
+                        <span class="value income">@XtbImportResult.TotalDividends.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Transferuri In</span>
+                        <span class="value income">@XtbImportResult.TotalTransfersIn.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Transferuri Out</span>
+                        <span class="value expense">@XtbImportResult.TotalTransfersOut.ToString("N2")</span>
+                    </div>
+                    <div class="summary-item highlight">
+                        <span class="label">Flux Net Cash</span>
+                        <span class="value @(XtbImportResult.NetCashFlow >= 0 ? "income" : "expense")">
+                            @XtbImportResult.NetCashFlow.ToString("N2")
+                        </span>
+                    </div>
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>Filtrare</h3>
+                <div class="filter-row">
+                    <select @bind="XtbSelectedFilter">
+                        <option value="all">Toate Operatiunile</option>
+                        <option value="deposits">Depuneri</option>
+                        <option value="withdrawals">Retrageri</option>
+                        <option value="purchases">Cumparari Actiuni</option>
+                        <option value="sales">Vanzari Actiuni</option>
+                        <option value="interest">Dobanda</option>
+                        <option value="dividends">Dividende</option>
+                        <option value="transfers">Transferuri</option>
+                    </select>
+                    <input type="text" @bind="XtbSearchSymbol" placeholder="Filtreaza dupa simbol..." />
+                </div>
+            </div>
+
+            <div class="card">
+                <h3>Operatiuni Cash (@XtbFilteredOperations.Count)</h3>
+                @if (XtbFilteredOperations.Any())
+                {
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>ID</th>
+                                <th>Data</th>
+                                <th>Tip</th>
+                                <th>Simbol</th>
+                                <th>Comentariu</th>
+                                <th>Suma</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var op in XtbFilteredOperations.OrderByDescending(o => o.Time).Take(100))
+                            {
+                                <tr>
+                                    <td class="id-cell">@op.Id</td>
+                                    <td>@op.Time.ToString("dd.MM.yyyy HH:mm")</td>
+                                    <td>
+                                        <span class="type-badge @XtbGetTypeBadgeClass(op.OperationType)">
+                                            @XtbGetTypeDisplayName(op.OperationType)
+                                        </span>
+                                    </td>
+                                    <td><strong>@op.Symbol</strong></td>
+                                    <td class="comment-cell" title="@op.Comment">@XtbTruncateComment(op.Comment)</td>
+                                    <td class="text-right @(op.Amount >= 0 ? "income" : "expense")">
+                                        @op.Amount.ToString("N2")
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                    @if (XtbFilteredOperations.Count > 100)
+                    {
+                        <p class="info">Afisate primele 100 din @XtbFilteredOperations.Count operatiuni</p>
+                    }
+                }
+                else
+                {
+                    <p class="empty">Nu exista operatiuni pentru filtrul selectat</p>
+                }
+            </div>
+
+            @if (XtbStockPurchases.Any())
+            {
+                <div class="card">
+                    <h3>Sumar per Simbol (Cumparari)</h3>
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Simbol</th>
+                                <th>Nr. Tranzactii</th>
+                                <th>Cantitate Totala</th>
+                                <th>Valoare Totala</th>
+                                <th>Pret Mediu</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var group in XtbSymbolSummary.OrderByDescending(s => s.Value.TotalValue))
+                            {
+                                <tr>
+                                    <td><strong>@group.Key</strong></td>
+                                    <td class="text-right">@group.Value.TransactionCount</td>
+                                    <td class="text-right">@group.Value.TotalQuantity.ToString("N4")</td>
+                                    <td class="text-right expense">@group.Value.TotalValue.ToString("N2")</td>
+                                    <td class="text-right">@group.Value.AveragePrice.ToString("N4")</td>
+                                </tr>
+                            }
+                        </tbody>
+                        <tfoot>
+                            <tr>
+                                <td><strong>TOTAL</strong></td>
+                                <td class="text-right"><strong>@XtbSymbolSummary.Sum(s => s.Value.TransactionCount)</strong></td>
+                                <td></td>
+                                <td class="text-right expense"><strong>@XtbSymbolSummary.Sum(s => s.Value.TotalValue).ToString("N2")</strong></td>
+                                <td></td>
+                            </tr>
+                        </tfoot>
+                    </table>
+                </div>
+            }
+
+            @if (XtbMonthlyOperations.Any())
+            {
+                <div class="card">
+                    <h3>Sumar Lunar</h3>
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Luna</th>
+                                <th>Depuneri</th>
+                                <th>Cumparari</th>
+                                <th>Dobanda</th>
+                                <th>Net</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var month in XtbMonthlyOperations.OrderByDescending(m => m.Key))
+                            {
+                                var deposits = month.Value.Where(o => o.OperationType == XtbCashOperationType.Deposit).Sum(o => o.Amount);
+                                var purchases = month.Value.Where(o => o.OperationType == XtbCashOperationType.StockPurchase).Sum(o => Math.Abs(o.Amount));
+                                var interest = month.Value.Where(o => o.OperationType == XtbCashOperationType.FreeFundsInterest).Sum(o => o.Amount);
+                                var net = month.Value.Sum(o => o.Amount);
+                                <tr>
+                                    <td><strong>@month.Key</strong></td>
+                                    <td class="text-right income">@deposits.ToString("N2")</td>
+                                    <td class="text-right expense">@purchases.ToString("N2")</td>
+                                    <td class="text-right income">@interest.ToString("N2")</td>
+                                    <td class="text-right @(net >= 0 ? "income" : "expense")">@net.ToString("N2")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+        }
+    }
+</div>
+
+<style>
+    .platform-selector {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+    }
+
+    .platform-selector label {
+        font-weight: bold;
+    }
+
+    .connection-status {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+    }
+
+    .status-indicator {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #dc3545;
+    }
+
+    .status-indicator.connected {
+        background: #28a745;
+    }
+
+    .logged-in-badge {
+        background: #28a745;
+        color: white;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 12px;
+        margin-left: 8px;
+    }
+
+    .messages-container {
+        max-height: 300px;
+        overflow-y: auto;
+        background: #1a1a2e;
+        border-radius: 4px;
+        padding: 8px;
+    }
+
+    .message {
+        margin-bottom: 8px;
+        padding: 8px;
+        border-radius: 4px;
+        background: #16213e;
+        font-family: monospace;
+        font-size: 12px;
+    }
+
+    .message.sent {
+        border-left: 3px solid #007bff;
+    }
+
+    .message.received {
+        border-left: 3px solid #28a745;
+    }
+
+    .message.error {
+        border-left: 3px solid #dc3545;
+        background: #2d1f1f;
+    }
+
+    .message .timestamp {
+        color: #888;
+        margin-right: 8px;
+    }
+
+    .message .direction {
+        font-weight: bold;
+        margin-right: 8px;
+    }
+
+    .message.sent .direction {
+        color: #007bff;
+    }
+
+    .message.received .direction {
+        color: #28a745;
+    }
+
+    .message .content {
+        margin: 4px 0 0 0;
+        white-space: pre-wrap;
+        word-break: break-all;
+        color: #e0e0e0;
+        max-height: 200px;
+        overflow-y: auto;
+    }
+
+    .quick-commands {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .error-card {
+        background: #2d1f1f;
+        border: 1px solid #dc3545;
+    }
+
+    .error-card p {
+        color: #dc3545;
+        margin: 0;
+    }
+
+    .error-message {
+        background: #2d1f1f;
+        border: 1px solid #dc3545;
+        border-radius: 4px;
+        padding: 8px 12px;
+        color: #dc3545;
+        margin-bottom: 12px;
+    }
+
+    .dialog-error {
+        margin-bottom: 16px;
+    }
+
+    .dialog-overlay {
+        position: fixed;
+        top: 0;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        background: rgba(0, 0, 0, 0.7);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        z-index: 1000;
+    }
+
+    .dialog {
+        background: #1e1e2f;
+        border-radius: 8px;
+        min-width: 400px;
+        max-width: 500px;
+        box-shadow: 0 4px 20px rgba(0, 0, 0, 0.5);
+    }
+
+    .dialog-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        padding: 16px 20px;
+        border-bottom: 1px solid #333;
+    }
+
+    .dialog-header h3 {
+        margin: 0;
+        color: #fff;
+    }
+
+    .dialog-close {
+        background: none;
+        border: none;
+        color: #888;
+        font-size: 24px;
+        cursor: pointer;
+        padding: 0;
+        line-height: 1;
+    }
+
+    .dialog-close:hover {
+        color: #fff;
+    }
+
+    .dialog-body {
+        padding: 20px;
+    }
+
+    .dialog-footer {
+        display: flex;
+        justify-content: flex-end;
+        gap: 8px;
+        padding: 16px 20px;
+        border-top: 1px solid #333;
+    }
+
+    textarea {
+        width: 100%;
+        font-family: monospace;
+        background: #1a1a2e;
+        color: #e0e0e0;
+        border: 1px solid #333;
+        border-radius: 4px;
+        padding: 8px;
+    }
+
+    .text-right {
+        text-align: right;
+    }
+
+    .income {
+        color: #28a745;
+    }
+
+    .expense {
+        color: #dc3545;
+    }
+
+    .summary-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+        gap: 12px;
+        margin-top: 16px;
+    }
+
+    .summary-item {
+        background: #1a1a2e;
+        padding: 12px;
+        border-radius: 4px;
+    }
+
+    .summary-item.highlight {
+        background: #16213e;
+        border: 1px solid #007bff;
+    }
+
+    .summary-item .label {
+        display: block;
+        font-size: 11px;
+        color: #888;
+        margin-bottom: 4px;
+        text-transform: uppercase;
+    }
+
+    .summary-item .value {
+        display: block;
+        font-size: 18px;
+        font-weight: bold;
+    }
+
+    .filter-row {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+    }
+
+    .filter-row select,
+    .filter-row input {
+        min-width: 200px;
+    }
+
+    .type-badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: bold;
+        text-transform: uppercase;
+    }
+
+    .type-badge.deposit {
+        background: #28a745;
+        color: white;
+    }
+
+    .type-badge.withdrawal {
+        background: #dc3545;
+        color: white;
+    }
+
+    .type-badge.purchase {
+        background: #007bff;
+        color: white;
+    }
+
+    .type-badge.sale {
+        background: #17a2b8;
+        color: white;
+    }
+
+    .type-badge.interest {
+        background: #ffc107;
+        color: black;
+    }
+
+    .type-badge.dividend {
+        background: #6f42c1;
+        color: white;
+    }
+
+    .type-badge.transfer {
+        background: #6c757d;
+        color: white;
+    }
+
+    .type-badge.unknown {
+        background: #343a40;
+        color: white;
+    }
+
+    .id-cell {
+        font-family: monospace;
+        font-size: 11px;
+        color: #888;
+    }
+
+    .comment-cell {
+        max-width: 300px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+    }
+
+    .reference {
+        font-family: monospace;
+        font-size: 11px;
+        color: #888;
+    }
+
+    .info {
+        font-size: 12px;
+        color: #888;
+        margin-top: 8px;
+    }
+
+    .file-info {
+        display: inline-block;
+        margin-left: 12px;
+        color: #28a745;
+        font-size: 13px;
+    }
+</style>
+
+@code {
+    // Platform selector
+    private string SelectedPlatform = "";
+
+    // Investitii state
+    private List<Investment> InvestmentsList = new();
+    private decimal RonPortfolioValue;
+    private Investment NewInvestment = new() { Currency = "RON" };
+
+    // Tradeville state
+    private bool TvIsConnected => TradevilleService.IsConnected;
+    private bool TvIsConnecting;
+    private bool TvIsLoggingIn;
+    private bool TvShowLoginDialog;
+    private bool TvIsLoadingPortfolio;
+    private bool TvIsLoadingActivity;
+    private bool TvIsLoadingOrders;
+    private bool TvPortfolioLoaded;
+    private bool TvActivityLoaded;
+    private bool TvOrdersLoaded;
+    private string TvUsername = string.Empty;
+    private string TvPassword = string.Empty;
+    private string TvCommandText = string.Empty;
+    private string TvErrorMessage = string.Empty;
+    private string TvActivityStartDate = "1jan24";
+    private string TvActivityEndDate = "31dec24";
+    private string? TvActivitySymbol = null;
+    private string? TvOrdersSymbol = null;
+    private List<TvMessageEntry> TvMessages = new();
+    private List<PortfolioItem> TvPortfolioItems = new();
+    private List<ActivityItem> TvActivityItems = new();
+    private List<OrderItem> TvOrderItems = new();
+    private decimal TvTotalProfitLoss => TvPortfolioItems.Where(p => p.PType == "A").Sum(p => p.ProfitLoss);
+
+    // Trading212 state
+    private string T212ApiKey = string.Empty;
+    private string T212ApiSecret = string.Empty;
+    private bool T212UseLiveEnvironment = false;
+    private bool T212IsLoadingAccount;
+    private bool T212IsLoadingPositions;
+    private bool T212IsLoadingDividends;
+    private bool T212IsLoadingTransactions;
+    private bool T212IsLoadingOrders;
+    private bool T212PositionsLoaded;
+    private bool T212DividendsLoaded;
+    private bool T212TransactionsLoaded;
+    private bool T212OrdersLoaded;
+    private string T212ErrorMessage = string.Empty;
+    private Trading212AccountSummary? T212AccountSummary;
+    private List<Trading212Position> T212Positions = new();
+    private List<Trading212Dividend> T212Dividends = new();
+    private List<Trading212Transaction> T212Transactions = new();
+    private List<Trading212HistoricalOrder> T212HistoricalOrders = new();
+
+    // XTB state
+    private IBrowserFile? XtbSelectedFile;
+    private bool XtbIsLoading;
+    private string XtbErrorMessage = string.Empty;
+    private XtbImportResult? XtbImportResult;
+    private string XtbSelectedFilter = "all";
+    private string XtbSearchSymbol = string.Empty;
+    private List<XtbCashOperation> XtbFilteredOperations => XtbGetFilteredOperations();
+    private List<XtbCashOperation> XtbStockPurchases => XtbImportResult?.CashOperations
+        .Where(o => o.OperationType == XtbCashOperationType.StockPurchase)
+        .ToList() ?? new();
+    private Dictionary<string, List<XtbCashOperation>> XtbMonthlyOperations =>
+        XtbImportResult != null ? XTBService.GroupByMonth(XtbImportResult.CashOperations) : new();
+    private Dictionary<string, XtbSymbolStats> XtbSymbolSummary => XtbCalculateSymbolSummary();
+
+    protected override async Task OnInitializedAsync()
+    {
+        // Subscribe to Tradeville events
+        TradevilleService.OnMessageReceived += TvOnMessageReceived;
+        TradevilleService.OnError += TvOnError;
+        TradevilleService.OnConnected += TvOnConnected;
+        TradevilleService.OnDisconnected += TvOnDisconnected;
+        TradevilleService.OnLoginResult += TvOnLoginResult;
+        TradevilleService.OnPortfolioReceived += TvOnPortfolioReceived;
+        TradevilleService.OnActivityReceived += TvOnActivityReceived;
+        TradevilleService.OnOrdersReceived += TvOnOrdersReceived;
+
+        await LoadData();
+    }
+
+    private async Task LoadData()
+    {
+        InvestmentsList = await Api.GetInvestmentsAsync();
+        RonPortfolioValue = await Api.GetRonPortfolioValueAsync();
+    }
+
+    // Investitii methods
+    private async Task AddInvestment()
+    {
+        if (string.IsNullOrWhiteSpace(NewInvestment.Name) || NewInvestment.Amount <= 0) return;
+        await Api.CreateInvestmentAsync(NewInvestment);
+        NewInvestment = new Investment { Currency = "RON" };
+        await LoadData();
+    }
+
+    private async Task DeleteInvestment(int id)
+    {
+        await Api.DeleteInvestmentAsync(id);
+        await LoadData();
+    }
+
+    // Tradeville methods
+    private void TvOpenLoginDialog()
+    {
+        TvUsername = string.Empty;
+        TvPassword = string.Empty;
+        TvErrorMessage = string.Empty;
+        TvShowLoginDialog = true;
+    }
+
+    private void TvCloseLoginDialog()
+    {
+        TvShowLoginDialog = false;
+        TvErrorMessage = string.Empty;
+        TvIsConnecting = false;
+    }
+
+    private async Task TvConnectAndLogin()
+    {
+        if (string.IsNullOrWhiteSpace(TvUsername) || string.IsNullOrWhiteSpace(TvPassword))
+        {
+            TvErrorMessage = "Completati utilizatorul si parola";
+            return;
+        }
+
+        TvIsConnecting = true;
+        TvErrorMessage = string.Empty;
+
+        try
+        {
+            // First connect to WebSocket
+            if (!TradevilleService.IsConnected)
+            {
+                await TradevilleService.ConnectAsync();
+                // Wait a bit for connection to establish
+                await Task.Delay(500);
+            }
+
+            if (!TradevilleService.IsConnected)
+            {
+                TvErrorMessage = "Nu s-a putut realiza conexiunea la Tradeville";
+                TvIsConnecting = false;
+                return;
+            }
+
+            // Then login
+            await TradevilleService.LoginAsync(TvUsername, TvPassword, false);
+            TvAddMessage("SENT", $"Login: {TvUsername}", "sent");
+            // Note: The dialog will be closed by TvOnLoginResult when login succeeds
+        }
+        catch (Exception ex)
+        {
+            TvErrorMessage = $"Eroare: {ex.Message}";
+            TvIsConnecting = false;
+        }
+    }
+
+    private async Task TvDisconnect()
+    {
+        await TradevilleService.DisconnectAsync();
+        TvPortfolioItems.Clear();
+        TvActivityItems.Clear();
+        TvOrderItems.Clear();
+        TvPortfolioLoaded = false;
+        TvActivityLoaded = false;
+        TvOrdersLoaded = false;
+        TvErrorMessage = string.Empty;
+    }
+
+    private async Task TvLoadPortfolio()
+    {
+        TvIsLoadingPortfolio = true;
+        try
+        {
+            await TradevilleService.GetPortfolioAsync();
+            TvAddMessage("SENT", "GetPortfolio", "sent");
+        }
+        catch (Exception ex)
+        {
+            TvErrorMessage = $"Eroare la incarcarea portofoliului: {ex.Message}";
+        }
+    }
+
+    private async Task TvLoadActivity()
+    {
+        TvIsLoadingActivity = true;
+        try
+        {
+            await TradevilleService.GetActivityAsync(TvActivitySymbol, TvActivityStartDate, TvActivityEndDate);
+            TvAddMessage("SENT", $"GetActivity: {TvActivityStartDate} - {TvActivityEndDate}", "sent");
+        }
+        catch (Exception ex)
+        {
+            TvErrorMessage = $"Eroare la incarcarea activitatii: {ex.Message}";
+            TvIsLoadingActivity = false;
+        }
+    }
+
+    private async Task TvLoadOrders()
+    {
+        TvIsLoadingOrders = true;
+        try
+        {
+            await TradevilleService.GetOrdersAsync(TvOrdersSymbol);
+            TvAddMessage("SENT", "GetOrders", "sent");
+        }
+        catch (Exception ex)
+        {
+            TvErrorMessage = $"Eroare la incarcarea ordinelor: {ex.Message}";
+            TvIsLoadingOrders = false;
+        }
+    }
+
+    private async Task TvSendCommand()
+    {
+        if (string.IsNullOrWhiteSpace(TvCommandText)) return;
+        try
+        {
+            await TradevilleService.SendAsync(TvCommandText);
+            TvAddMessage("SENT", TvCommandText, "sent");
+            TvCommandText = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            TvErrorMessage = $"Eroare la trimitere: {ex.Message}";
+        }
+    }
+
+    private async Task TvSendQuickCommand(string cmd)
+    {
+        try
+        {
+            await TradevilleService.SendAsync(cmd);
+            TvAddMessage("SENT", cmd, "sent");
+        }
+        catch (Exception ex)
+        {
+            TvErrorMessage = $"Eroare la trimitere: {ex.Message}";
+        }
+    }
+
+    private void TvOnMessageReceived(object? sender, string message)
+    {
+        TvAddMessage("RECV", message, "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvOnError(object? sender, string error)
+    {
+        TvAddMessage("ERROR", error, "error");
+        TvErrorMessage = error;
+        TvIsConnecting = false;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvOnConnected(object? sender, EventArgs e)
+    {
+        TvAddMessage("INFO", "Connected to Tradeville WebSocket", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvOnDisconnected(object? sender, EventArgs e)
+    {
+        TvAddMessage("INFO", "Disconnected from Tradeville WebSocket", "error");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvOnLoginResult(object? sender, bool success)
+    {
+        TvIsLoggingIn = false;
+        TvIsConnecting = false;
+        if (success)
+        {
+            TvAddMessage("INFO", "Login successful", "received");
+            TvShowLoginDialog = false;
+            TvErrorMessage = string.Empty;
+        }
+        else
+        {
+            TvErrorMessage = "Autentificare esuata - verificati credentialele";
+            TvAddMessage("ERROR", "Login failed", "error");
+        }
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvOnPortfolioReceived(object? sender, List<PortfolioItem> items)
+    {
+        TvPortfolioItems = items;
+        TvPortfolioLoaded = true;
+        TvIsLoadingPortfolio = false;
+        TvAddMessage("INFO", $"Portfolio loaded: {items.Count} items", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvOnActivityReceived(object? sender, List<ActivityItem> items)
+    {
+        TvActivityItems = items;
+        TvActivityLoaded = true;
+        TvIsLoadingActivity = false;
+        TvAddMessage("INFO", $"Activity loaded: {items.Count} items", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvOnOrdersReceived(object? sender, List<OrderItem> items)
+    {
+        TvOrderItems = items;
+        TvOrdersLoaded = true;
+        TvIsLoadingOrders = false;
+        TvAddMessage("INFO", $"Orders loaded: {items.Count} items", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void TvAddMessage(string direction, string content, string type)
+    {
+        TvMessages.Add(new TvMessageEntry
+        {
+            Timestamp = DateTime.Now,
+            Direction = direction,
+            Content = TvFormatJson(content),
+            Type = type
+        });
+        if (TvMessages.Count > 50)
+        {
+            TvMessages.RemoveAt(0);
+        }
+    }
+
+    private string TvFormatJson(string json)
+    {
+        try
+        {
+            var doc = System.Text.Json.JsonDocument.Parse(json);
+            return System.Text.Json.JsonSerializer.Serialize(doc, new System.Text.Json.JsonSerializerOptions { WriteIndented = true });
+        }
+        catch
+        {
+            return json;
+        }
+    }
+
+    private void TvClearMessages()
+    {
+        TvMessages.Clear();
+    }
+
+    // Trading212 methods
+    private void T212Configure()
+    {
+        try
+        {
+            Trading212Service.Configure(T212ApiKey, T212ApiSecret, T212UseLiveEnvironment);
+            T212ErrorMessage = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            T212ErrorMessage = $"Eroare la configurare: {ex.Message}";
+        }
+    }
+
+    private void T212ClearConfiguration()
+    {
+        Trading212Service.ClearConfiguration();
+        T212AccountSummary = null;
+        T212Positions.Clear();
+        T212Dividends.Clear();
+        T212Transactions.Clear();
+        T212HistoricalOrders.Clear();
+        T212PositionsLoaded = false;
+        T212DividendsLoaded = false;
+        T212TransactionsLoaded = false;
+        T212OrdersLoaded = false;
+    }
+
+    private async Task T212LoadAccountSummary()
+    {
+        T212IsLoadingAccount = true;
+        T212ErrorMessage = string.Empty;
+        try
+        {
+            T212AccountSummary = await Trading212Service.GetAccountSummaryAsync();
+        }
+        catch (Exception ex)
+        {
+            T212ErrorMessage = $"Eroare la incarcarea sumarului: {ex.Message}";
+        }
+        finally
+        {
+            T212IsLoadingAccount = false;
+        }
+    }
+
+    private async Task T212LoadPositions()
+    {
+        T212IsLoadingPositions = true;
+        T212ErrorMessage = string.Empty;
+        try
+        {
+            T212Positions = await Trading212Service.GetPositionsAsync();
+            T212PositionsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            T212ErrorMessage = $"Eroare la incarcarea pozitiilor: {ex.Message}";
+        }
+        finally
+        {
+            T212IsLoadingPositions = false;
+        }
+    }
+
+    private async Task T212LoadDividends()
+    {
+        T212IsLoadingDividends = true;
+        T212ErrorMessage = string.Empty;
+        try
+        {
+            var response = await Trading212Service.GetDividendsAsync(limit: 50);
+            T212Dividends = response.Items;
+            T212DividendsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            T212ErrorMessage = $"Eroare la incarcarea dividendelor: {ex.Message}";
+        }
+        finally
+        {
+            T212IsLoadingDividends = false;
+        }
+    }
+
+    private async Task T212LoadTransactions()
+    {
+        T212IsLoadingTransactions = true;
+        T212ErrorMessage = string.Empty;
+        try
+        {
+            var response = await Trading212Service.GetTransactionsAsync(limit: 50);
+            T212Transactions = response.Items;
+            T212TransactionsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            T212ErrorMessage = $"Eroare la incarcarea tranzactiilor: {ex.Message}";
+        }
+        finally
+        {
+            T212IsLoadingTransactions = false;
+        }
+    }
+
+    private async Task T212LoadHistoricalOrders()
+    {
+        T212IsLoadingOrders = true;
+        T212ErrorMessage = string.Empty;
+        try
+        {
+            var response = await Trading212Service.GetHistoricalOrdersAsync(limit: 50);
+            T212HistoricalOrders = response.Items;
+            T212OrdersLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            T212ErrorMessage = $"Eroare la incarcarea ordinelor: {ex.Message}";
+        }
+        finally
+        {
+            T212IsLoadingOrders = false;
+        }
+    }
+
+    // XTB methods
+    private void XtbOnFileSelected(InputFileChangeEventArgs e)
+    {
+        XtbSelectedFile = e.File;
+        XtbErrorMessage = string.Empty;
+    }
+
+    private async Task XtbUploadAndImport()
+    {
+        if (XtbSelectedFile == null) return;
+        XtbIsLoading = true;
+        XtbErrorMessage = string.Empty;
+        try
+        {
+            using var stream = XtbSelectedFile.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
+            using var memoryStream = new MemoryStream();
+            await stream.CopyToAsync(memoryStream);
+            memoryStream.Position = 0;
+            XtbImportResult = await XTBService.ImportFromExcelAsync(memoryStream);
+            if (!XtbImportResult.Success)
+            {
+                XtbErrorMessage = XtbImportResult.ErrorMessage ?? "Import failed";
+            }
+        }
+        catch (Exception ex)
+        {
+            XtbErrorMessage = $"Eroare la import: {ex.Message}";
+        }
+        finally
+        {
+            XtbIsLoading = false;
+        }
+    }
+
+    private string XtbFormatFileSize(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:N1} KB";
+        return $"{bytes / (1024.0 * 1024.0):N1} MB";
+    }
+
+    private void XtbClearData()
+    {
+        XtbImportResult = null;
+        XtbSelectedFile = null;
+        XtbErrorMessage = string.Empty;
+        XtbSelectedFilter = "all";
+        XtbSearchSymbol = string.Empty;
+    }
+
+    private List<XtbCashOperation> XtbGetFilteredOperations()
+    {
+        if (XtbImportResult == null) return new();
+        var operations = XtbSelectedFilter switch
+        {
+            "deposits" => XTBService.GetDeposits(XtbImportResult.CashOperations),
+            "withdrawals" => XTBService.GetWithdrawals(XtbImportResult.CashOperations),
+            "purchases" => XTBService.GetStockPurchases(XtbImportResult.CashOperations),
+            "sales" => XTBService.GetStockSales(XtbImportResult.CashOperations),
+            "interest" => XTBService.GetInterestPayments(XtbImportResult.CashOperations),
+            "dividends" => XTBService.GetDividends(XtbImportResult.CashOperations),
+            "transfers" => XTBService.GetTransfers(XtbImportResult.CashOperations),
+            _ => XtbImportResult.CashOperations
+        };
+        if (!string.IsNullOrWhiteSpace(XtbSearchSymbol))
+        {
+            operations = operations
+                .Where(o => o.Symbol?.Contains(XtbSearchSymbol, StringComparison.OrdinalIgnoreCase) == true)
+                .ToList();
+        }
+        return operations;
+    }
+
+    private Dictionary<string, XtbSymbolStats> XtbCalculateSymbolSummary()
+    {
+        var result = new Dictionary<string, XtbSymbolStats>();
+        foreach (var op in XtbStockPurchases)
+        {
+            var symbol = op.Symbol ?? "Unknown";
+            var stockInfo = op.StockInfo;
+            if (!result.ContainsKey(symbol))
+            {
+                result[symbol] = new XtbSymbolStats();
+            }
+            result[symbol].TransactionCount++;
+            result[symbol].TotalValue += Math.Abs(op.Amount);
+            if (stockInfo != null)
+            {
+                result[symbol].TotalQuantity += stockInfo.Quantity;
+            }
+        }
+        foreach (var stats in result.Values)
+        {
+            if (stats.TotalQuantity > 0)
+            {
+                stats.AveragePrice = stats.TotalValue / stats.TotalQuantity;
+            }
+        }
+        return result;
+    }
+
+    private string XtbGetTypeBadgeClass(XtbCashOperationType type) => type switch
+    {
+        XtbCashOperationType.Deposit => "deposit",
+        XtbCashOperationType.Withdrawal => "withdrawal",
+        XtbCashOperationType.StockPurchase => "purchase",
+        XtbCashOperationType.StockSale => "sale",
+        XtbCashOperationType.FreeFundsInterest => "interest",
+        XtbCashOperationType.Dividend => "dividend",
+        XtbCashOperationType.SubaccountTransfer => "transfer",
+        _ => "unknown"
+    };
+
+    private string XtbGetTypeDisplayName(XtbCashOperationType type) => type switch
+    {
+        XtbCashOperationType.Deposit => "Depunere",
+        XtbCashOperationType.Withdrawal => "Retragere",
+        XtbCashOperationType.StockPurchase => "Cumparare",
+        XtbCashOperationType.StockSale => "Vanzare",
+        XtbCashOperationType.FreeFundsInterest => "Dobanda",
+        XtbCashOperationType.Dividend => "Dividend",
+        XtbCashOperationType.SubaccountTransfer => "Transfer",
+        _ => "Altele"
+    };
+
+    private string XtbTruncateComment(string? comment)
+    {
+        if (string.IsNullOrEmpty(comment)) return "";
+        return comment.Length > 50 ? comment[..50] + "..." : comment;
+    }
+
+    // Common methods
+    private static string FormatCurrency(decimal amount)
+    {
+        return amount.ToString("N2", new System.Globalization.CultureInfo("ro-RO"));
+    }
+
+    private static string FormatPercent(decimal percent)
+    {
+        return percent.ToString("N2", new System.Globalization.CultureInfo("ro-RO")) + "%";
+    }
+
+    public void Dispose()
+    {
+        TradevilleService.OnMessageReceived -= TvOnMessageReceived;
+        TradevilleService.OnError -= TvOnError;
+        TradevilleService.OnConnected -= TvOnConnected;
+        TradevilleService.OnDisconnected -= TvOnDisconnected;
+        TradevilleService.OnLoginResult -= TvOnLoginResult;
+        TradevilleService.OnPortfolioReceived -= TvOnPortfolioReceived;
+        TradevilleService.OnActivityReceived -= TvOnActivityReceived;
+        TradevilleService.OnOrdersReceived -= TvOnOrdersReceived;
+    }
+
+    // Helper classes
+    private class TvMessageEntry
+    {
+        public DateTime Timestamp { get; set; }
+        public string Direction { get; set; } = string.Empty;
+        public string Content { get; set; } = string.Empty;
+        public string Type { get; set; } = string.Empty;
+    }
+
+    private class XtbSymbolStats
+    {
+        public int TransactionCount { get; set; }
+        public decimal TotalQuantity { get; set; }
+        public decimal TotalValue { get; set; }
+        public decimal AveragePrice { get; set; }
+    }
+}

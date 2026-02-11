@@ -1,0 +1,94 @@
+@page "/exchange-rates"
+@inject FinanceApiClient Api
+
+<div class="tab-content">
+    <div class="card">
+        <h3>Cursuri BNR (Banca Nationala a Romaniei)</h3>
+        @if (BnrRates != null)
+        {
+            <p class="bnr-date">Data: @BnrRates.Date.ToString("dd.MM.yyyy")</p>
+            <div class="bnr-rates-grid">
+                <div class="bnr-rate-card">
+                    <span class="currency">EUR</span>
+                    <span class="rate">@BnrRates.EUR.ToString("F4")</span>
+                    <span class="label">RON</span>
+                </div>
+                <div class="bnr-rate-card">
+                    <span class="currency">USD</span>
+                    <span class="rate">@BnrRates.USD.ToString("F4")</span>
+                    <span class="label">RON</span>
+                </div>
+                <div class="bnr-rate-card">
+                    <span class="currency">GBP</span>
+                    <span class="rate">@BnrRates.GBP.ToString("F4")</span>
+                    <span class="label">RON</span>
+                </div>
+            </div>
+        }
+        else if (BnrError != null)
+        {
+            <p class="error">@BnrError</p>
+        }
+        else
+        {
+            <p class="loading">Se incarca cursurile BNR...</p>
+        }
+    </div>
+
+    <div class="card">
+        <h3>Cursuri Salvate</h3>
+        <table class="data-table">
+            <thead>
+                <tr>
+                    <th>Din</th>
+                    <th>In</th>
+                    <th>Curs</th>
+                    <th>Data</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var rate in Rates)
+                {
+                    <tr>
+                        <td>@rate.FromCurrency</td>
+                        <td>@rate.ToCurrency</td>
+                        <td class="value">@rate.Rate.ToString("F4")</td>
+                        <td>@rate.Date.ToString("dd.MM.yyyy")</td>
+                    </tr>
+                }
+                @if (!Rates.Any())
+                {
+                    <tr><td colspan="4" class="empty">Nu exista cursuri salvate</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+</div>
+
+@code {
+    private List<ExchangeRate> Rates = new();
+    private BnrExchangeRates? BnrRates;
+    private string? BnrError;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await LoadBnrRates();
+        Rates = await Api.GetExchangeRatesAsync();
+    }
+
+    private async Task LoadBnrRates()
+    {
+        try
+        {
+            BnrRates = await Api.GetBnrExchangeRatesAsync();
+            if (BnrRates == null)
+            {
+                BnrError = "Nu s-au putut incarca cursurile BNR";
+            }
+        }
+        catch
+        {
+            BnrError = "Eroare la conectarea cu BNR";
+        }
+    }
+}

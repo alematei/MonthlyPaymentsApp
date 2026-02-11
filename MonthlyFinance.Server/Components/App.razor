@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Monthly Finance Tracker</title>
+    <base href="/" />
+    <link rel="stylesheet" href="css/app.css" />
+    <HeadOutlet @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+</head>
+<body>
+    <Routes @rendermode="new InteractiveServerRenderMode(prerender: false)" />
+    <script src="_framework/blazor.web.js"></script>
+    <script>
+        window.connectionStatus = {
+            dotNetRef: null,
+            initialize: function (ref) {
+                this.dotNetRef = ref;
+                window.addEventListener('online', () => this.notifyStatusChange(true));
+                window.addEventListener('offline', () => this.notifyStatusChange(false));
+                return navigator.onLine;
+            },
+            notifyStatusChange: function (isOnline) {
+                if (this.dotNetRef) {
+                    this.dotNetRef.invokeMethodAsync('UpdateConnectionStatus', isOnline);
+                }
+            }
+        };
+    </script>
+</body>
+</html>

@@ -1,0 +1,753 @@
+@page "/tradeville"
+@using MonthlyFinance.Server.Models
+@using MonthlyFinance.Server.Services.ImportingExternalData
+@inject ITradevilleWebSocketService TradevilleService
+@implements IDisposable
+
+<div class="tab-content">
+    <div class="card">
+        <h3>Tradeville Connection</h3>
+        <div class="connection-status">
+            <span class="status-indicator @(IsConnected ? "connected" : "disconnected")"></span>
+            <span>Status: @(IsConnected ? "Conectat" : "Deconectat")</span>
+            @if (TradevilleService.IsLoggedIn)
+            {
+                <span class="logged-in-badge">Autentificat: @TradevilleService.LoggedInUser</span>
+            }
+        </div>
+        <div class="form-row">
+            @if (!IsConnected)
+            {
+                <button @onclick="Connect" disabled="@IsConnecting">
+                    @(IsConnecting ? "Se conecteaza..." : "Conecteaza")
+                </button>
+            }
+            else
+            {
+                <button class="btn-secondary" @onclick="Disconnect">Deconecteaza</button>
+            }
+        </div>
+    </div>
+
+    @if (IsConnected && !TradevilleService.IsLoggedIn)
+    {
+        <div class="card">
+            <h3>Autentificare Tradeville</h3>
+            <div class="form-group">
+                <label>Utilizator</label>
+                <input type="text" @bind="Username" placeholder="Cod utilizator" />
+            </div>
+            <div class="form-group">
+                <label>Parola</label>
+                <input type="password" @bind="Password" placeholder="Parola" />
+            </div>
+            <div class="form-group">
+                <label>
+                    <input type="checkbox" @bind="IsDemo" />
+                    Cont Demo
+                </label>
+            </div>
+            <div class="form-row">
+                <button @onclick="Login" disabled="@IsLoggingIn">
+                    @(IsLoggingIn ? "Se autentifica..." : "Autentificare")
+                </button>
+                <button class="btn-secondary" @onclick="LoginDemo">Demo Account</button>
+            </div>
+        </div>
+    }
+
+    @if (TradevilleService.IsLoggedIn)
+    {
+        <div class="card">
+            <h3>Portofoliu</h3>
+            <div class="form-row">
+                <button @onclick="LoadPortfolio" disabled="@IsLoadingPortfolio">
+                    @(IsLoadingPortfolio ? "Se incarca..." : "Incarca Portofoliu")
+                </button>
+            </div>
+
+            @if (PortfolioItems.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Simbol</th>
+                            <th>Cantitate</th>
+                            <th>Pret Mediu</th>
+                            <th>Pret Piata</th>
+                            <th>Valoare</th>
+                            <th>Profit/Pierdere</th>
+                            <th>%</th>
+                            <th>Valuta</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in PortfolioItems.Where(p => p.PType == "A"))
+                        {
+                            <tr>
+                                <td><strong>@item.Symbol</strong></td>
+                                <td class="text-right">@item.Quantity.ToString("N0")</td>
+                                <td class="text-right">@item.AvgPrice.ToString("N4")</td>
+                                <td class="text-right">@item.MarketPrice.ToString("N4")</td>
+                                <td class="text-right">@item.TotalValue.ToString("N2")</td>
+                                <td class="text-right @(item.ProfitLoss >= 0 ? "income" : "expense")">
+                                    @item.ProfitLoss.ToString("N2")
+                                </td>
+                                <td class="text-right @(item.ProfitLossPercent >= 0 ? "income" : "expense")">
+                                    @item.ProfitLossPercent.ToString("N2")%
+                                </td>
+                                <td>@item.Currency</td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="4"><strong>TOTAL</strong></td>
+                            <td class="text-right"><strong>@PortfolioItems.Where(p => p.PType == "A").Sum(p => p.TotalValue).ToString("N2")</strong></td>
+                            <td class="text-right @(TotalProfitLoss >= 0 ? "income" : "expense")">
+                                <strong>@TotalProfitLoss.ToString("N2")</strong>
+                            </td>
+                            <td colspan="2"></td>
+                        </tr>
+                    </tfoot>
+                </table>
+
+                @if (PortfolioItems.Any(p => p.PType == "B"))
+                {
+                    <h4 style="margin-top: 16px;">Cash</h4>
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Valuta</th>
+                                <th>Suma</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in PortfolioItems.Where(p => p.PType == "B"))
+                            {
+                                <tr>
+                                    <td>@item.Symbol</td>
+                                    <td class="text-right income">@item.Quantity.ToString("N2")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            }
+            else if (!IsLoadingPortfolio && PortfolioLoaded)
+            {
+                <p class="empty">Nu exista pozitii in portofoliu</p>
+            }
+        </div>
+
+        <div class="card">
+            <h3>Activitate</h3>
+            <div class="form-row">
+                <div class="form-group">
+                    <label>Data Inceput</label>
+                    <input type="text" @bind="ActivityStartDate" placeholder="1jan24" />
+                </div>
+                <div class="form-group">
+                    <label>Data Sfarsit</label>
+                    <input type="text" @bind="ActivityEndDate" placeholder="31dec24" />
+                </div>
+                <div class="form-group">
+                    <label>Simbol (optional)</label>
+                    <input type="text" @bind="ActivitySymbol" placeholder="BRD" />
+                </div>
+                <button @onclick="LoadActivity" disabled="@IsLoadingActivity">
+                    @(IsLoadingActivity ? "Se incarca..." : "Incarca Activitate")
+                </button>
+            </div>
+
+            @if (ActivityItems.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Data</th>
+                            <th>Tip</th>
+                            <th>Simbol</th>
+                            <th>Cantitate</th>
+                            <th>Pret</th>
+                            <th>Valoare</th>
+                            <th>Comision</th>
+                            <th>Cash</th>
+                            <th>Profit</th>
+                            <th>Nota</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in ActivityItems.OrderByDescending(a => a.Date))
+                        {
+                            <tr>
+                                <td>@item.Date.ToString("dd.MM.yyyy")</td>
+                                <td>@item.OpType</td>
+                                <td><strong>@item.Symbol</strong></td>
+                                <td class="text-right">@item.Quantity.ToString("N0")</td>
+                                <td class="text-right">@item.Price.ToString("N4")</td>
+                                <td class="text-right">@item.TotalValue.ToString("N2")</td>
+                                <td class="text-right">@item.Commission.ToString("N2")</td>
+                                <td class="text-right @(item.CashAmmount >= 0 ? "income" : "expense")">@item.CashAmmount.ToString("N2")</td>
+                                <td class="text-right @(item.Profit >= 0 ? "income" : "expense")">@item.Profit.ToString("N2")</td>
+                                <td>@item.Note</td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="6"><strong>TOTAL</strong></td>
+                            <td class="text-right"><strong>@ActivityItems.Sum(a => a.Commission).ToString("N2")</strong></td>
+                            <td class="text-right @(ActivityItems.Sum(a => a.CashAmmount) >= 0 ? "income" : "expense")">
+                                <strong>@ActivityItems.Sum(a => a.CashAmmount).ToString("N2")</strong>
+                            </td>
+                            <td class="text-right @(ActivityItems.Sum(a => a.Profit) >= 0 ? "income" : "expense")">
+                                <strong>@ActivityItems.Sum(a => a.Profit).ToString("N2")</strong>
+                            </td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            }
+            else if (!IsLoadingActivity && ActivityLoaded)
+            {
+                <p class="empty">Nu exista activitate in perioada selectata</p>
+            }
+        </div>
+
+        <div class="card">
+            <h3>Ordine</h3>
+            <div class="form-row">
+                <div class="form-group">
+                    <label>Simbol (optional)</label>
+                    <input type="text" @bind="OrdersSymbol" placeholder="BRD" />
+                </div>
+                <button @onclick="LoadOrders" disabled="@IsLoadingOrders">
+                    @(IsLoadingOrders ? "Se incarca..." : "Incarca Ordine")
+                </button>
+            </div>
+
+            @if (OrderItems.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Simbol</th>
+                            <th>Data</th>
+                            <th>Pret</th>
+                            <th>Volum</th>
+                            <th>Tranzactii</th>
+                            <th>Bid Q</th>
+                            <th>Bid</th>
+                            <th>Ask</th>
+                            <th>Ask Q</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in OrderItems.OrderByDescending(o => o.Date))
+                        {
+                            <tr>
+                                <td><strong>@item.Symbol</strong></td>
+                                <td>@item.Date.ToString("dd.MM.yyyy")</td>
+                                <td class="text-right">@item.Price.ToString("N4")</td>
+                                <td class="text-right">@item.Volume.ToString("N0")</td>
+                                <td class="text-right">@item.Trades</td>
+                                <td class="text-right">@item.BidQ.ToString("N0")</td>
+                                <td class="text-right">@item.Bid.ToString("N4")</td>
+                                <td class="text-right">@item.Ask.ToString("N4")</td>
+                                <td class="text-right">@item.AskQ.ToString("N0")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+            else if (!IsLoadingOrders && OrdersLoaded)
+            {
+                <p class="empty">Nu exista ordine</p>
+            }
+        </div>
+
+        <div class="card">
+            <h3>Trimite Comanda</h3>
+            <div class="form-group">
+                <label>Comanda JSON</label>
+                <textarea @bind="CommandText" rows="4" placeholder='{"cmd":"...","prm":{...}}'></textarea>
+            </div>
+            <div class="form-row">
+                <button @onclick="SendCommand" disabled="@string.IsNullOrWhiteSpace(CommandText)">Trimite</button>
+                <button class="btn-secondary" @onclick="ClearMessages">Sterge Log</button>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>Comenzi Rapide</h3>
+            <div class="quick-commands">
+                <button class="btn-small" @onclick="LoadPortfolio">Portofoliu</button>
+                <button class="btn-small" @onclick="LoadActivity">Activitate</button>
+                <button class="btn-small" @onclick="LoadOrders">Ordine</button>
+                <button class="btn-small" @onclick='() => SendQuickCommand("{\"cmd\":\"FXBNR\",\"prm\":{\"ccy\":\"EUR\",\"dstart\":\"1dec24\",\"dend\":\"31dec24\"}}")'>Curs EUR</button>
+                <button class="btn-small" @onclick='() => SendQuickCommand("{\"cmd\":\"SearchSymbol\",\"prm\":{\"search\":\"BRD\"}}")'>Cauta BRD</button>
+            </div>
+        </div>
+    }
+
+    <div class="card">
+        <h3>Mesaje (@Messages.Count)</h3>
+        <div class="messages-container">
+            @foreach (var msg in Messages.AsEnumerable().Reverse())
+            {
+                <div class="message @msg.Type">
+                    <span class="timestamp">@msg.Timestamp.ToString("HH:mm:ss.fff")</span>
+                    <span class="direction">@msg.Direction</span>
+                    <pre class="content">@msg.Content</pre>
+                </div>
+            }
+            @if (!Messages.Any())
+            {
+                <div class="empty">Nu exista mesaje</div>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(ErrorMessage))
+    {
+        <div class="card error-card">
+            <p>@ErrorMessage</p>
+        </div>
+    }
+</div>
+
+<style>
+    .connection-status {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+    }
+
+    .status-indicator {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #dc3545;
+    }
+
+    .status-indicator.connected {
+        background: #28a745;
+    }
+
+    .logged-in-badge {
+        background: #28a745;
+        color: white;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 12px;
+        margin-left: 8px;
+    }
+
+    .messages-container {
+        max-height: 300px;
+        overflow-y: auto;
+        background: #1a1a2e;
+        border-radius: 4px;
+        padding: 8px;
+    }
+
+    .message {
+        margin-bottom: 8px;
+        padding: 8px;
+        border-radius: 4px;
+        background: #16213e;
+        font-family: monospace;
+        font-size: 12px;
+    }
+
+    .message.sent {
+        border-left: 3px solid #007bff;
+    }
+
+    .message.received {
+        border-left: 3px solid #28a745;
+    }
+
+    .message.error {
+        border-left: 3px solid #dc3545;
+        background: #2d1f1f;
+    }
+
+    .message .timestamp {
+        color: #888;
+        margin-right: 8px;
+    }
+
+    .message .direction {
+        font-weight: bold;
+        margin-right: 8px;
+    }
+
+    .message.sent .direction {
+        color: #007bff;
+    }
+
+    .message.received .direction {
+        color: #28a745;
+    }
+
+    .message .content {
+        margin: 4px 0 0 0;
+        white-space: pre-wrap;
+        word-break: break-all;
+        color: #e0e0e0;
+        max-height: 200px;
+        overflow-y: auto;
+    }
+
+    .quick-commands {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .btn-small {
+        padding: 6px 12px;
+        font-size: 12px;
+    }
+
+    .error-card {
+        background: #2d1f1f;
+        border: 1px solid #dc3545;
+    }
+
+    .error-card p {
+        color: #dc3545;
+        margin: 0;
+    }
+
+    textarea {
+        width: 100%;
+        font-family: monospace;
+        background: #1a1a2e;
+        color: #e0e0e0;
+        border: 1px solid #333;
+        border-radius: 4px;
+        padding: 8px;
+    }
+
+    .text-right {
+        text-align: right;
+    }
+
+    .income {
+        color: #28a745;
+    }
+
+    .expense {
+        color: #dc3545;
+    }
+</style>
+
+@code {
+    private bool IsConnected => TradevilleService.IsConnected;
+    private bool IsConnecting;
+    private bool IsLoggingIn;
+    private bool IsLoadingPortfolio;
+    private bool IsLoadingActivity;
+    private bool IsLoadingOrders;
+    private bool PortfolioLoaded;
+    private bool ActivityLoaded;
+    private bool OrdersLoaded;
+
+    private string Username = string.Empty;
+    private string Password = string.Empty;
+    private bool IsDemo = true;
+
+    private string CommandText = string.Empty;
+    private string ErrorMessage = string.Empty;
+
+    // Activity filters
+    private string ActivityStartDate = "1jan24";
+    private string ActivityEndDate = "31dec24";
+    private string? ActivitySymbol = null;
+
+    // Orders filters
+    private string? OrdersSymbol = null;
+
+    private List<MessageEntry> Messages = new();
+    private List<PortfolioItem> PortfolioItems = new();
+    private List<ActivityItem> ActivityItems = new();
+    private List<OrderItem> OrderItems = new();
+
+    private decimal TotalProfitLoss => PortfolioItems.Where(p => p.PType == "A").Sum(p => p.ProfitLoss);
+
+    protected override void OnInitialized()
+    {
+        TradevilleService.OnMessageReceived += OnMessageReceived;
+        TradevilleService.OnError += OnError;
+        TradevilleService.OnConnected += OnConnected;
+        TradevilleService.OnDisconnected += OnDisconnected;
+        TradevilleService.OnLoginResult += OnLoginResult;
+        TradevilleService.OnPortfolioReceived += OnPortfolioReceived;
+        TradevilleService.OnActivityReceived += OnActivityReceived;
+        TradevilleService.OnOrdersReceived += OnOrdersReceived;
+    }
+
+    private async Task Connect()
+    {
+        IsConnecting = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            await TradevilleService.ConnectAsync();
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la conectare: {ex.Message}";
+        }
+        finally
+        {
+            IsConnecting = false;
+        }
+    }
+
+    private async Task Disconnect()
+    {
+        await TradevilleService.DisconnectAsync();
+        PortfolioItems.Clear();
+        ActivityItems.Clear();
+        OrderItems.Clear();
+        PortfolioLoaded = false;
+        ActivityLoaded = false;
+        OrdersLoaded = false;
+    }
+
+    private async Task Login()
+    {
+        if (string.IsNullOrWhiteSpace(Username) || string.IsNullOrWhiteSpace(Password))
+        {
+            ErrorMessage = "Completati utilizatorul si parola";
+            return;
+        }
+
+        IsLoggingIn = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            await TradevilleService.LoginAsync(Username, Password, IsDemo);
+            AddMessage("SENT", $"Login: {Username} (demo={IsDemo})", "sent");
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la autentificare: {ex.Message}";
+            IsLoggingIn = false;
+        }
+    }
+
+    private async Task LoginDemo()
+    {
+        Username = "!DemoAPITDV";
+        Password = "DemoAPITDV";
+        IsDemo = true;
+        await Login();
+    }
+
+    private async Task LoadPortfolio()
+    {
+        IsLoadingPortfolio = true;
+        try
+        {
+            await TradevilleService.GetPortfolioAsync();
+            AddMessage("SENT", "GetPortfolio", "sent");
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea portofoliului: {ex.Message}";
+        }
+    }
+
+    private async Task LoadActivity()
+    {
+        IsLoadingActivity = true;
+        try
+        {
+            await TradevilleService.GetActivityAsync(ActivitySymbol, ActivityStartDate, ActivityEndDate);
+            AddMessage("SENT", $"GetActivity: {ActivityStartDate} - {ActivityEndDate}", "sent");
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea activitatii: {ex.Message}";
+            IsLoadingActivity = false;
+        }
+    }
+
+    private async Task LoadOrders()
+    {
+        IsLoadingOrders = true;
+        try
+        {
+            await TradevilleService.GetOrdersAsync(OrdersSymbol);
+            AddMessage("SENT", "GetOrders", "sent");
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea ordinelor: {ex.Message}";
+            IsLoadingOrders = false;
+        }
+    }
+
+    private async Task SendCommand()
+    {
+        if (string.IsNullOrWhiteSpace(CommandText)) return;
+
+        try
+        {
+            await TradevilleService.SendAsync(CommandText);
+            AddMessage("SENT", CommandText, "sent");
+            CommandText = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la trimitere: {ex.Message}";
+        }
+    }
+
+    private async Task SendQuickCommand(string cmd)
+    {
+        try
+        {
+            await TradevilleService.SendAsync(cmd);
+            AddMessage("SENT", cmd, "sent");
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la trimitere: {ex.Message}";
+        }
+    }
+
+    private void OnMessageReceived(object? sender, string message)
+    {
+        AddMessage("RECV", message, "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnError(object? sender, string error)
+    {
+        AddMessage("ERROR", error, "error");
+        ErrorMessage = error;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnConnected(object? sender, EventArgs e)
+    {
+        AddMessage("INFO", "Connected to Tradeville WebSocket", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnDisconnected(object? sender, EventArgs e)
+    {
+        AddMessage("INFO", "Disconnected from Tradeville WebSocket", "error");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnLoginResult(object? sender, bool success)
+    {
+        IsLoggingIn = false;
+        if (success)
+        {
+            AddMessage("INFO", "Login successful", "received");
+        }
+        else
+        {
+            ErrorMessage = "Autentificare esuata";
+            AddMessage("ERROR", "Login failed", "error");
+        }
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnPortfolioReceived(object? sender, List<PortfolioItem> items)
+    {
+        PortfolioItems = items;
+        PortfolioLoaded = true;
+        IsLoadingPortfolio = false;
+        AddMessage("INFO", $"Portfolio loaded: {items.Count} items", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnActivityReceived(object? sender, List<ActivityItem> items)
+    {
+        ActivityItems = items;
+        ActivityLoaded = true;
+        IsLoadingActivity = false;
+        AddMessage("INFO", $"Activity loaded: {items.Count} items", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnOrdersReceived(object? sender, List<OrderItem> items)
+    {
+        OrderItems = items;
+        OrdersLoaded = true;
+        IsLoadingOrders = false;
+        AddMessage("INFO", $"Orders loaded: {items.Count} items", "received");
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void AddMessage(string direction, string content, string type)
+    {
+        Messages.Add(new MessageEntry
+        {
+            Timestamp = DateTime.Now,
+            Direction = direction,
+            Content = FormatJson(content),
+            Type = type
+        });
+
+        // Keep only last 50 messages
+        if (Messages.Count > 50)
+        {
+            Messages.RemoveAt(0);
+        }
+    }
+
+    private string FormatJson(string json)
+    {
+        try
+        {
+            var doc = System.Text.Json.JsonDocument.Parse(json);
+            return System.Text.Json.JsonSerializer.Serialize(doc, new System.Text.Json.JsonSerializerOptions
+            {
+                WriteIndented = true
+            });
+        }
+        catch
+        {
+            return json;
+        }
+    }
+
+    private void ClearMessages()
+    {
+        Messages.Clear();
+    }
+
+    public void Dispose()
+    {
+        TradevilleService.OnMessageReceived -= OnMessageReceived;
+        TradevilleService.OnError -= OnError;
+        TradevilleService.OnConnected -= OnConnected;
+        TradevilleService.OnDisconnected -= OnDisconnected;
+        TradevilleService.OnLoginResult -= OnLoginResult;
+        TradevilleService.OnPortfolioReceived -= OnPortfolioReceived;
+        TradevilleService.OnActivityReceived -= OnActivityReceived;
+        TradevilleService.OnOrdersReceived -= OnOrdersReceived;
+    }
+
+    private class MessageEntry
+    {
+        public DateTime Timestamp { get; set; }
+        public string Direction { get; set; } = string.Empty;
+        public string Content { get; set; } = string.Empty;
+        public string Type { get; set; } = string.Empty;
+    }
+}

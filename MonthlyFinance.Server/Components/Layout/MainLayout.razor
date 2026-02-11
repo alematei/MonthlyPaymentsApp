@@ -1,0 +1,107 @@
+@inherits LayoutComponentBase
+@inject AppStateService AppState
+@inject NavigationManager Navigation
+@inject IJSRuntime JSRuntime
+@implements IDisposable
+
+<div class="container">
+    <header>
+        <div class="title-container">
+            <h1>Monthly Finance Tracker</h1>
+            <span class="@GetConnectionClass()" title="@(isOnline ? "Online" : "Offline")"></span>
+        </div>
+        <div class="month-selector">
+            <select value="@AppState.SelectedMonth" @onchange="OnMonthChanged">
+                @for (int i = 0; i < AppState.Months.Length; i++)
+                {
+                    <option value="@(i + 1)">@AppState.Months[i]</option>
+                }
+            </select>
+            <select value="@AppState.SelectedYear" @onchange="OnYearChanged">
+                @foreach (var year in AppState.Years)
+                {
+                    <option value="@year">@year</option>
+                }
+            </select>
+        </div>
+    </header>
+
+    <nav class="tabs">
+        <NavLink class="@GetNavClass("/")" href="/" Match="NavLinkMatch.All">Dashboard</NavLink>
+        <NavLink class="@GetNavClass("/incomes")" href="/incomes">Venituri</NavLink>
+        <NavLink class="@GetNavClass("/expenses")" href="/expenses">Cheltuieli</NavLink>
+        <NavLink class="@GetNavClass("/investments")" href="/investments">Investitii</NavLink>
+        <NavLink class="@GetNavClass("/exchange-rates")" href="/exchange-rates">Cursuri Valutare</NavLink>
+        <NavLink class="@GetNavClass("/nomenclatoare")" href="/nomenclatoare">Nomenclatoare</NavLink>
+    </nav>
+
+    @Body
+</div>
+
+@code {
+    private bool isOnline = true;
+    private DotNetObjectReference<MainLayout>? dotNetRef;
+
+    protected override void OnInitialized()
+    {
+        Navigation.LocationChanged += OnLocationChanged;
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (firstRender)
+        {
+            dotNetRef = DotNetObjectReference.Create(this);
+            isOnline = await JSRuntime.InvokeAsync<bool>("connectionStatus.initialize", dotNetRef);
+            StateHasChanged();
+        }
+    }
+
+    [JSInvokable]
+    public void UpdateConnectionStatus(bool online)
+    {
+        isOnline = online;
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        StateHasChanged();
+    }
+
+    private void OnMonthChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var month))
+        {
+            AppState.SetMonth(month);
+        }
+    }
+
+    private void OnYearChanged(ChangeEventArgs e)
+    {
+        if (int.TryParse(e.Value?.ToString(), out var year))
+        {
+            AppState.SetYear(year);
+        }
+    }
+
+    private string GetConnectionClass()
+    {
+        return isOnline ? "connection-indicator online" : "connection-indicator offline";
+    }
+
+    private string GetNavClass(string href)
+    {
+        var relativePath = Navigation.ToBaseRelativePath(Navigation.Uri);
+        if (string.IsNullOrEmpty(relativePath)) relativePath = "/";
+        else relativePath = "/" + relativePath;
+
+        return relativePath == href ? "active" : "";
+    }
+
+    public void Dispose()
+    {
+        Navigation.LocationChanged -= OnLocationChanged;
+        dotNetRef?.Dispose();
+    }
+}

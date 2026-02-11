@@ -1,0 +1,456 @@
+@page "/incomes"
+@inject FinanceApiClient Api
+@inject AppStateService AppState
+@inject ICachedExchangeRateService CachedRates
+@implements IDisposable
+
+<div class="tab-content">
+    <div class="card">
+        <div class="card-header-row">
+            <h3>Venituri - @AppState.GetMonthName() @AppState.SelectedYear</h3>
+            <button @onclick="OpenAddDialog">Adauga Venit</button>
+        </div>
+        <table class="data-table incomes-table">
+            <thead>
+                <tr>
+                    <th>Sursa</th>
+                    <th>Suma</th>
+                    <th>Recurent</th>
+                    <th>Primit</th>
+                    <th>Data Incasare</th>
+                    <th>Actiuni</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var income in IncomesList)
+                {
+                    <tr>
+                        <td>@income.Source</td>
+                        <td class="value income">
+                            @FormatCurrency(income.Amount) @income.Currency
+                            @if (income.Currency != "RON")
+                            {
+                                <br/><span class="ron-value">(@FormatCurrency(income.RonAmount ?? income.Amount) RON)</span>
+                            }
+                        </td>
+                        <td>@(income.IsRecurring ? "Da" : "Nu")</td>
+                        <td>
+                            @if (income.IsReceived)
+                            {
+                                <span class="status-paid">Da</span>
+                            }
+                            else
+                            {
+                                <button class="btn-pay" @onclick="() => ReceiveIncome(income.Id)">Primeste</button>
+                            }
+                        </td>
+                        <td>@(income.PaymentDate?.ToString("dd.MM.yyyy") ?? "-")</td>
+                        <td class="actions">
+                            <button class="btn-edit" @onclick="() => OpenEditDialog(income)">Editeaza</button>
+                            <button class="btn-delete" @onclick="() => DeleteIncome(income.Id)">Sterge</button>
+                        </td>
+                    </tr>
+                }
+                @if (!IncomesList.Any())
+                {
+                    <tr><td colspan="6" class="empty">Nu exista venituri pentru aceasta luna</td></tr>
+                }
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td><strong>TOTAL (RON)</strong></td>
+                    <td class="value income"><strong>@FormatCurrency(TotalIncome) RON</strong></td>
+                    <td colspan="4"></td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+</div>
+
+@if (ShowAddDialog)
+{
+    <div class="dialog-overlay" @onclick="CloseAddDialog">
+        <div class="dialog" @onclick:stopPropagation="true">
+            <div class="dialog-header">
+                <h3>Adauga Venit</h3>
+                <button class="dialog-close" @onclick="CloseAddDialog">&times;</button>
+            </div>
+            <div class="dialog-body">
+                <div class="form-group">
+                    <label>Sursa</label>
+                    <select @bind="NewIncome.Source">
+                        <option value="">-- Selecteaza sursa --</option>
+                        @foreach (var cat in IncomeCategories)
+                        {
+                            <option value="@cat.Name">@cat.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Suma</label>
+                    <input type="number" placeholder="0.00" @bind="NewIncome.Amount" />
+                </div>
+                <div class="form-group">
+                    <label>Valuta</label>
+                    <select value="@NewIncome.Currency" @onchange="OnNewIncomeCurrencyChanged">
+                        <option value="RON">RON</option>
+                        <option value="EUR">EUR</option>
+                        <option value="USD">USD</option>
+                        <option value="GBP">GBP</option>
+                    </select>
+                </div>
+                @if (NewIncome.Currency != "RON")
+                {
+                    <div class="form-group">
+                        <label>Curs Valutar (1 @NewIncome.Currency = X RON)</label>
+                        <input type="number" step="0.0001" placeholder="0.0000" @bind="NewIncomeExchangeRate" />
+                        <span class="hint">Curs BNR din @(BnrRates?.Date.ToString("dd.MM.yyyy") ?? "N/A")</span>
+                    </div>
+                }
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" @bind="NewIncome.IsRecurring" />
+                        Venit Recurent
+                    </label>
+                </div>
+                @if (NewIncome.IsRecurring)
+                {
+                    <div class="form-group">
+                        <label>Ziua din luna</label>
+                        <input type="number" min="1" max="28" placeholder="1-28" @bind="RecurringDayOfMonth" />
+                        <span class="hint">Alegeti intre 1-28 pentru a evita probleme cu lunile scurte</span>
+                    </div>
+                    <div class="form-group">
+                        <label>Perioada (numar de luni)</label>
+                        <input type="number" min="1" max="60" placeholder="ex: 12" @bind="RecurringMonths" />
+                    </div>
+                }
+                else
+                {
+                    <div class="form-group">
+                        <label>Data Incasarii</label>
+                        <input type="date" @bind="NewIncomeDate" />
+                    </div>
+                }
+            </div>
+            <div class="dialog-footer">
+                @if (NewIncome.IsRecurring)
+                {
+                    <button @onclick="AddIncome">Adauga @RecurringMonths Venituri</button>
+                }
+                else
+                {
+                    <button @onclick="AddIncome">Adauga</button>
+                }
+                <button class="btn-secondary" @onclick="CloseAddDialog">Anuleaza</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (ShowEditDialog)
+{
+    <div class="dialog-overlay" @onclick="CloseEditDialog">
+        <div class="dialog" @onclick:stopPropagation="true">
+            <div class="dialog-header">
+                <h3>Editeaza Venit</h3>
+                <button class="dialog-close" @onclick="CloseEditDialog">&times;</button>
+            </div>
+            <div class="dialog-body">
+                <div class="form-group">
+                    <label>Sursa</label>
+                    <select @bind="EditingIncome.Source">
+                        <option value="">-- Selecteaza sursa --</option>
+                        @foreach (var cat in IncomeCategories)
+                        {
+                            <option value="@cat.Name">@cat.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Suma</label>
+                    <input type="number" placeholder="0.00" @bind="EditingIncome.Amount" />
+                </div>
+                <div class="form-group">
+                    <label>Valuta</label>
+                    <select value="@EditingIncome.Currency" @onchange="OnEditIncomeCurrencyChanged">
+                        <option value="RON">RON</option>
+                        <option value="EUR">EUR</option>
+                        <option value="USD">USD</option>
+                        <option value="GBP">GBP</option>
+                    </select>
+                </div>
+                @if (EditingIncome.Currency != "RON")
+                {
+                    <div class="form-group">
+                        <label>Curs Valutar (1 @EditingIncome.Currency = X RON)</label>
+                        <input type="number" step="0.0001" placeholder="0.0000" @bind="EditingIncomeExchangeRate" />
+                        <span class="hint">Curs BNR din @(BnrRates?.Date.ToString("dd.MM.yyyy") ?? "N/A")</span>
+                    </div>
+                }
+                <div class="form-group">
+                    <label>Data</label>
+                    <input type="date" @bind="EditingIncome.Date" />
+                </div>
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" @bind="EditingIncome.IsRecurring" />
+                        Venit Recurent
+                    </label>
+                </div>
+                @if (!EditingIncome.IsRecurring)
+                {
+                    <div class="form-group">
+                        <label class="checkbox-label">
+                            <input type="checkbox" @bind="EditingIncome.IsReceived" />
+                            Primit
+                        </label>
+                    </div>
+                    @if (EditingIncome.IsReceived)
+                    {
+                        <div class="form-group">
+                            <label>Data Incasarii</label>
+                            <input type="date" @bind="EditingIncomePaymentDate" />
+                        </div>
+                    }
+                }
+            </div>
+            <div class="dialog-footer">
+                <button @onclick="SaveEditedIncome">Salveaza</button>
+                <button class="btn-secondary" @onclick="CloseEditDialog">Anuleaza</button>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<Income> IncomesList = new();
+    private List<IncomeCategory> IncomeCategories = new();
+    private decimal TotalIncome;
+    private BnrExchangeRates? BnrRates;
+
+    // Add income dialog
+    private bool ShowAddDialog;
+    private Income NewIncome = new() { Currency = "RON" };
+    private decimal NewIncomeExchangeRate;
+    private DateTime NewIncomeDate = DateTime.Today;
+    private int RecurringDayOfMonth = 1;
+    private int RecurringMonths = 12;
+
+    // Edit income dialog
+    private bool ShowEditDialog;
+    private Income EditingIncome = new();
+    private decimal EditingIncomeExchangeRate;
+    private DateTime EditingIncomePaymentDate = DateTime.Today;
+    private int EditingIncomeId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        AppState.OnChange += OnStateChanged;
+        IncomeCategories = await Api.GetIncomeCategoriesAsync();
+        BnrRates = CachedRates.GetCachedRates();
+        await LoadData();
+    }
+
+    private async void OnStateChanged()
+    {
+        await LoadData();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadData()
+    {
+        IncomesList = await Api.GetIncomesAsync(AppState.SelectedYear, AppState.SelectedMonth);
+        var balance = await Api.GetMonthlyBalanceAsync(AppState.SelectedYear, AppState.SelectedMonth);
+        TotalIncome = balance?.TotalIncome ?? 0;
+    }
+
+    private decimal GetBnrRate(string currency)
+    {
+        if (BnrRates == null) return 1;
+        return currency switch
+        {
+            "EUR" => BnrRates.EUR,
+            "USD" => BnrRates.USD,
+            "GBP" => BnrRates.GBP,
+            _ => 1
+        };
+    }
+
+    // Add dialog methods
+    private void OpenAddDialog()
+    {
+        NewIncome = new Income { Currency = "RON" };
+        NewIncomeExchangeRate = 1;
+        NewIncomeDate = DateTime.Today;
+        RecurringDayOfMonth = 1;
+        RecurringMonths = 12;
+        ShowAddDialog = true;
+    }
+
+    private void CloseAddDialog()
+    {
+        ShowAddDialog = false;
+    }
+
+    private void OnNewIncomeCurrencyChanged(ChangeEventArgs e)
+    {
+        var currency = e.Value?.ToString() ?? "RON";
+        NewIncome.Currency = currency;
+        NewIncomeExchangeRate = GetBnrRate(currency);
+    }
+
+    private async Task AddIncome()
+    {
+        if (string.IsNullOrWhiteSpace(NewIncome.Source) || NewIncome.Amount <= 0) return;
+
+        if (NewIncome.IsRecurring)
+        {
+            if (RecurringDayOfMonth < 1 || RecurringDayOfMonth > 28) return;
+            if (RecurringMonths < 1 || RecurringMonths > 60) return;
+
+            var startDate = new DateTime(AppState.SelectedYear, AppState.SelectedMonth, 1);
+
+            for (int i = 0; i < RecurringMonths; i++)
+            {
+                var targetDate = startDate.AddMonths(i);
+                var day = Math.Min(RecurringDayOfMonth, DateTime.DaysInMonth(targetDate.Year, targetDate.Month));
+
+                var income = new Income
+                {
+                    Source = NewIncome.Source,
+                    Amount = NewIncome.Amount,
+                    Currency = NewIncome.Currency,
+                    IsRecurring = true,
+                    IsReceived = false,
+                    Date = new DateTime(targetDate.Year, targetDate.Month, day)
+                };
+
+                // Calculate RON amount if foreign currency
+                if (income.Currency != "RON")
+                {
+                    income.ExchangeRate = NewIncomeExchangeRate;
+                    income.RonAmount = income.Amount * NewIncomeExchangeRate;
+                }
+                else
+                {
+                    income.ExchangeRate = 1;
+                    income.RonAmount = income.Amount;
+                }
+
+                await Api.CreateIncomeAsync(income);
+            }
+        }
+        else
+        {
+            NewIncome.Date = NewIncomeDate;
+            NewIncome.IsReceived = true; // Non-recurring incomes are already received
+            NewIncome.PaymentDate = NewIncomeDate;
+
+            // Calculate RON amount if foreign currency
+            if (NewIncome.Currency != "RON")
+            {
+                NewIncome.ExchangeRate = NewIncomeExchangeRate;
+                NewIncome.RonAmount = NewIncome.Amount * NewIncomeExchangeRate;
+            }
+            else
+            {
+                NewIncome.ExchangeRate = 1;
+                NewIncome.RonAmount = NewIncome.Amount;
+            }
+
+            await Api.CreateIncomeAsync(NewIncome);
+        }
+
+        CloseAddDialog();
+        await LoadData();
+    }
+
+    private async Task DeleteIncome(int id)
+    {
+        await Api.DeleteIncomeAsync(id);
+        await LoadData();
+    }
+
+    private async Task ReceiveIncome(int id)
+    {
+        await Api.MarkIncomeAsReceivedAsync(id);
+        await LoadData();
+    }
+
+    // Edit dialog methods
+    private void OpenEditDialog(Income income)
+    {
+        EditingIncomeId = income.Id;
+        EditingIncome = new Income
+        {
+            Id = income.Id,
+            Source = income.Source,
+            Amount = income.Amount,
+            Currency = income.Currency,
+            Date = income.Date,
+            IsRecurring = income.IsRecurring,
+            IsReceived = income.IsReceived,
+            PaymentDate = income.PaymentDate,
+            Description = income.Description,
+            ExchangeRate = income.ExchangeRate,
+            RonAmount = income.RonAmount
+        };
+        EditingIncomeExchangeRate = income.ExchangeRate ?? GetBnrRate(income.Currency);
+        EditingIncomePaymentDate = income.PaymentDate ?? DateTime.Today;
+        ShowEditDialog = true;
+    }
+
+    private void CloseEditDialog()
+    {
+        ShowEditDialog = false;
+    }
+
+    private void OnEditIncomeCurrencyChanged(ChangeEventArgs e)
+    {
+        var currency = e.Value?.ToString() ?? "RON";
+        EditingIncome.Currency = currency;
+        EditingIncomeExchangeRate = GetBnrRate(currency);
+    }
+
+    private async Task SaveEditedIncome()
+    {
+        if (string.IsNullOrWhiteSpace(EditingIncome.Source) || EditingIncome.Amount <= 0) return;
+
+        // Calculate RON amount if foreign currency
+        if (EditingIncome.Currency != "RON")
+        {
+            EditingIncome.ExchangeRate = EditingIncomeExchangeRate;
+            EditingIncome.RonAmount = EditingIncome.Amount * EditingIncomeExchangeRate;
+        }
+        else
+        {
+            EditingIncome.ExchangeRate = 1;
+            EditingIncome.RonAmount = EditingIncome.Amount;
+        }
+
+        // Set PaymentDate based on IsReceived status
+        if (EditingIncome.IsReceived)
+        {
+            EditingIncome.PaymentDate = EditingIncomePaymentDate;
+        }
+        else
+        {
+            EditingIncome.PaymentDate = null;
+        }
+
+        await Api.UpdateIncomeAsync(EditingIncomeId, EditingIncome);
+        CloseEditDialog();
+        await LoadData();
+    }
+
+    private static string FormatCurrency(decimal amount)
+    {
+        return amount.ToString("N2", new System.Globalization.CultureInfo("ro-RO"));
+    }
+
+    public void Dispose()
+    {
+        AppState.OnChange -= OnStateChanged;
+    }
+}

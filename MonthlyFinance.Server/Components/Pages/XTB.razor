@@ -1,0 +1,546 @@
+@page "/xtb"
+@using MonthlyFinance.Server.Models
+@using MonthlyFinance.Server.Services.ImportingExternalData
+@using Microsoft.AspNetCore.Components.Forms
+@inject IXTBService XTBService
+
+<div class="tab-content">
+    <div class="card">
+        <h3>XTB Import</h3>
+        <div class="form-group">
+            <label>Selecteaza fisier Excel (.xlsx)</label>
+            <InputFile OnChange="OnFileSelected" accept=".xlsx,.xls" />
+            @if (SelectedFile != null)
+            {
+                <span class="file-info">@SelectedFile.Name (@FormatFileSize(SelectedFile.Size))</span>
+            }
+        </div>
+        <div class="form-row">
+            <button @onclick="UploadAndImport" disabled="@(IsLoading || SelectedFile == null)">
+                @(IsLoading ? "Se importa..." : "Importa")
+            </button>
+            @if (ImportResult != null)
+            {
+                <button class="btn-secondary" @onclick="ClearData">Sterge Date</button>
+            }
+        </div>
+    </div>
+
+    @if (!string.IsNullOrEmpty(ErrorMessage))
+    {
+        <div class="card error-card">
+            <p>@ErrorMessage</p>
+        </div>
+    }
+
+    @if (ImportResult != null && ImportResult.Success)
+    {
+        <div class="card">
+            <h3>Sumar Import</h3>
+            <div class="summary-grid">
+                <div class="summary-item">
+                    <span class="label">Operatiuni</span>
+                    <span class="value">@ImportResult.CashOperations.Count</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Depuneri</span>
+                    <span class="value income">@ImportResult.TotalDeposits.ToString("N2")</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Retrageri</span>
+                    <span class="value expense">@ImportResult.TotalWithdrawals.ToString("N2")</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Cumparari Actiuni</span>
+                    <span class="value expense">@ImportResult.TotalStockPurchases.ToString("N2")</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Vanzari Actiuni</span>
+                    <span class="value income">@ImportResult.TotalStockSales.ToString("N2")</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Dobanda</span>
+                    <span class="value income">@ImportResult.TotalInterest.ToString("N2")</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Dividende</span>
+                    <span class="value income">@ImportResult.TotalDividends.ToString("N2")</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Transferuri In</span>
+                    <span class="value income">@ImportResult.TotalTransfersIn.ToString("N2")</span>
+                </div>
+                <div class="summary-item">
+                    <span class="label">Transferuri Out</span>
+                    <span class="value expense">@ImportResult.TotalTransfersOut.ToString("N2")</span>
+                </div>
+                <div class="summary-item highlight">
+                    <span class="label">Flux Net Cash</span>
+                    <span class="value @(ImportResult.NetCashFlow >= 0 ? "income" : "expense")">
+                        @ImportResult.NetCashFlow.ToString("N2")
+                    </span>
+                </div>
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>Filtrare</h3>
+            <div class="filter-row">
+                <select @bind="SelectedFilter">
+                    <option value="all">Toate Operatiunile</option>
+                    <option value="deposits">Depuneri</option>
+                    <option value="withdrawals">Retrageri</option>
+                    <option value="purchases">Cumparari Actiuni</option>
+                    <option value="sales">Vanzari Actiuni</option>
+                    <option value="interest">Dobanda</option>
+                    <option value="dividends">Dividende</option>
+                    <option value="transfers">Transferuri</option>
+                </select>
+                <input type="text" @bind="SearchSymbol" placeholder="Filtreaza dupa simbol..." />
+            </div>
+        </div>
+
+        <div class="card">
+            <h3>Operatiuni Cash (@FilteredOperations.Count)</h3>
+            @if (FilteredOperations.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>ID</th>
+                            <th>Data</th>
+                            <th>Tip</th>
+                            <th>Simbol</th>
+                            <th>Comentariu</th>
+                            <th>Suma</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var op in FilteredOperations.OrderByDescending(o => o.Time).Take(100))
+                        {
+                            <tr>
+                                <td class="id-cell">@op.Id</td>
+                                <td>@op.Time.ToString("dd.MM.yyyy HH:mm")</td>
+                                <td>
+                                    <span class="type-badge @GetTypeBadgeClass(op.OperationType)">
+                                        @GetTypeDisplayName(op.OperationType)
+                                    </span>
+                                </td>
+                                <td><strong>@op.Symbol</strong></td>
+                                <td class="comment-cell" title="@op.Comment">@TruncateComment(op.Comment)</td>
+                                <td class="text-right @(op.Amount >= 0 ? "income" : "expense")">
+                                    @op.Amount.ToString("N2")
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                @if (FilteredOperations.Count > 100)
+                {
+                    <p class="info">Afisate primele 100 din @FilteredOperations.Count operatiuni</p>
+                }
+            }
+            else
+            {
+                <p class="empty">Nu exista operatiuni pentru filtrul selectat</p>
+            }
+        </div>
+
+        @if (StockPurchases.Any())
+        {
+            <div class="card">
+                <h3>Sumar per Simbol (Cumparari)</h3>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Simbol</th>
+                            <th>Nr. Tranzactii</th>
+                            <th>Cantitate Totala</th>
+                            <th>Valoare Totala</th>
+                            <th>Pret Mediu</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var group in SymbolSummary.OrderByDescending(s => s.Value.TotalValue))
+                        {
+                            <tr>
+                                <td><strong>@group.Key</strong></td>
+                                <td class="text-right">@group.Value.TransactionCount</td>
+                                <td class="text-right">@group.Value.TotalQuantity.ToString("N4")</td>
+                                <td class="text-right expense">@group.Value.TotalValue.ToString("N2")</td>
+                                <td class="text-right">@group.Value.AveragePrice.ToString("N4")</td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td><strong>TOTAL</strong></td>
+                            <td class="text-right"><strong>@SymbolSummary.Sum(s => s.Value.TransactionCount)</strong></td>
+                            <td></td>
+                            <td class="text-right expense"><strong>@SymbolSummary.Sum(s => s.Value.TotalValue).ToString("N2")</strong></td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            </div>
+        }
+
+        @if (MonthlyOperations.Any())
+        {
+            <div class="card">
+                <h3>Sumar Lunar</h3>
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Luna</th>
+                            <th>Depuneri</th>
+                            <th>Cumparari</th>
+                            <th>Dobanda</th>
+                            <th>Net</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var month in MonthlyOperations.OrderByDescending(m => m.Key))
+                        {
+                            var deposits = month.Value.Where(o => o.OperationType == XtbCashOperationType.Deposit).Sum(o => o.Amount);
+                            var purchases = month.Value.Where(o => o.OperationType == XtbCashOperationType.StockPurchase).Sum(o => Math.Abs(o.Amount));
+                            var interest = month.Value.Where(o => o.OperationType == XtbCashOperationType.FreeFundsInterest).Sum(o => o.Amount);
+                            var net = month.Value.Sum(o => o.Amount);
+                            <tr>
+                                <td><strong>@month.Key</strong></td>
+                                <td class="text-right income">@deposits.ToString("N2")</td>
+                                <td class="text-right expense">@purchases.ToString("N2")</td>
+                                <td class="text-right income">@interest.ToString("N2")</td>
+                                <td class="text-right @(net >= 0 ? "income" : "expense")">@net.ToString("N2")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    }
+</div>
+
+<style>
+    .summary-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+        gap: 12px;
+        margin-top: 16px;
+    }
+
+    .summary-item {
+        background: #1a1a2e;
+        padding: 12px;
+        border-radius: 4px;
+    }
+
+    .summary-item.highlight {
+        background: #16213e;
+        border: 1px solid #007bff;
+    }
+
+    .summary-item .label {
+        display: block;
+        font-size: 11px;
+        color: #888;
+        margin-bottom: 4px;
+        text-transform: uppercase;
+    }
+
+    .summary-item .value {
+        display: block;
+        font-size: 18px;
+        font-weight: bold;
+    }
+
+    .filter-row {
+        display: flex;
+        gap: 12px;
+        flex-wrap: wrap;
+    }
+
+    .filter-row select,
+    .filter-row input {
+        min-width: 200px;
+    }
+
+    .text-right {
+        text-align: right;
+    }
+
+    .income {
+        color: #28a745;
+    }
+
+    .expense {
+        color: #dc3545;
+    }
+
+    .type-badge {
+        display: inline-block;
+        padding: 2px 8px;
+        border-radius: 4px;
+        font-size: 11px;
+        font-weight: bold;
+        text-transform: uppercase;
+    }
+
+    .type-badge.deposit {
+        background: #28a745;
+        color: white;
+    }
+
+    .type-badge.withdrawal {
+        background: #dc3545;
+        color: white;
+    }
+
+    .type-badge.purchase {
+        background: #007bff;
+        color: white;
+    }
+
+    .type-badge.sale {
+        background: #17a2b8;
+        color: white;
+    }
+
+    .type-badge.interest {
+        background: #ffc107;
+        color: black;
+    }
+
+    .type-badge.dividend {
+        background: #6f42c1;
+        color: white;
+    }
+
+    .type-badge.transfer {
+        background: #6c757d;
+        color: white;
+    }
+
+    .type-badge.unknown {
+        background: #343a40;
+        color: white;
+    }
+
+    .id-cell {
+        font-family: monospace;
+        font-size: 11px;
+        color: #888;
+    }
+
+    .comment-cell {
+        max-width: 300px;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        font-size: 12px;
+    }
+
+    .error-card {
+        background: #2d1f1f;
+        border: 1px solid #dc3545;
+    }
+
+    .error-card p {
+        color: #dc3545;
+        margin: 0;
+    }
+
+    .info {
+        font-size: 12px;
+        color: #888;
+        margin-top: 8px;
+    }
+
+    .file-info {
+        display: inline-block;
+        margin-left: 12px;
+        color: #28a745;
+        font-size: 13px;
+    }
+
+    ::deep .mud-file-upload {
+        margin-top: 8px;
+    }
+</style>
+
+@code {
+    private IBrowserFile? SelectedFile;
+    private bool IsLoading;
+    private string ErrorMessage = string.Empty;
+    private XtbImportResult? ImportResult;
+
+    private string SelectedFilter = "all";
+    private string SearchSymbol = string.Empty;
+
+    private List<XtbCashOperation> FilteredOperations => GetFilteredOperations();
+    private List<XtbCashOperation> StockPurchases => ImportResult?.CashOperations
+        .Where(o => o.OperationType == XtbCashOperationType.StockPurchase)
+        .ToList() ?? new();
+
+    private Dictionary<string, List<XtbCashOperation>> MonthlyOperations =>
+        ImportResult != null ? XTBService.GroupByMonth(ImportResult.CashOperations) : new();
+
+    private Dictionary<string, SymbolStats> SymbolSummary => CalculateSymbolSummary();
+
+    private void OnFileSelected(InputFileChangeEventArgs e)
+    {
+        SelectedFile = e.File;
+        ErrorMessage = string.Empty;
+    }
+
+    private async Task UploadAndImport()
+    {
+        if (SelectedFile == null)
+            return;
+
+        IsLoading = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            // Read file into memory stream and pass to service
+            using var stream = SelectedFile.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024); // 10MB max
+            using var memoryStream = new MemoryStream();
+            await stream.CopyToAsync(memoryStream);
+            memoryStream.Position = 0;
+
+            ImportResult = await XTBService.ImportFromExcelAsync(memoryStream);
+
+            if (!ImportResult.Success)
+            {
+                ErrorMessage = ImportResult.ErrorMessage ?? "Import failed";
+            }
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la import: {ex.Message}";
+        }
+        finally
+        {
+            IsLoading = false;
+        }
+    }
+
+    private string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:N1} KB";
+        return $"{bytes / (1024.0 * 1024.0):N1} MB";
+    }
+
+    private void ClearData()
+    {
+        ImportResult = null;
+        SelectedFile = null;
+        ErrorMessage = string.Empty;
+        SelectedFilter = "all";
+        SearchSymbol = string.Empty;
+    }
+
+    private List<XtbCashOperation> GetFilteredOperations()
+    {
+        if (ImportResult == null)
+            return new();
+
+        var operations = SelectedFilter switch
+        {
+            "deposits" => XTBService.GetDeposits(ImportResult.CashOperations),
+            "withdrawals" => XTBService.GetWithdrawals(ImportResult.CashOperations),
+            "purchases" => XTBService.GetStockPurchases(ImportResult.CashOperations),
+            "sales" => XTBService.GetStockSales(ImportResult.CashOperations),
+            "interest" => XTBService.GetInterestPayments(ImportResult.CashOperations),
+            "dividends" => XTBService.GetDividends(ImportResult.CashOperations),
+            "transfers" => XTBService.GetTransfers(ImportResult.CashOperations),
+            _ => ImportResult.CashOperations
+        };
+
+        if (!string.IsNullOrWhiteSpace(SearchSymbol))
+        {
+            operations = operations
+                .Where(o => o.Symbol?.Contains(SearchSymbol, StringComparison.OrdinalIgnoreCase) == true)
+                .ToList();
+        }
+
+        return operations;
+    }
+
+    private Dictionary<string, SymbolStats> CalculateSymbolSummary()
+    {
+        var result = new Dictionary<string, SymbolStats>();
+
+        foreach (var op in StockPurchases)
+        {
+            var symbol = op.Symbol ?? "Unknown";
+            var stockInfo = op.StockInfo;
+
+            if (!result.ContainsKey(symbol))
+            {
+                result[symbol] = new SymbolStats();
+            }
+
+            result[symbol].TransactionCount++;
+            result[symbol].TotalValue += Math.Abs(op.Amount);
+
+            if (stockInfo != null)
+            {
+                result[symbol].TotalQuantity += stockInfo.Quantity;
+            }
+        }
+
+        // Calculate average price
+        foreach (var stats in result.Values)
+        {
+            if (stats.TotalQuantity > 0)
+            {
+                stats.AveragePrice = stats.TotalValue / stats.TotalQuantity;
+            }
+        }
+
+        return result;
+    }
+
+    private string GetTypeBadgeClass(XtbCashOperationType type) => type switch
+    {
+        XtbCashOperationType.Deposit => "deposit",
+        XtbCashOperationType.Withdrawal => "withdrawal",
+        XtbCashOperationType.StockPurchase => "purchase",
+        XtbCashOperationType.StockSale => "sale",
+        XtbCashOperationType.FreeFundsInterest => "interest",
+        XtbCashOperationType.Dividend => "dividend",
+        XtbCashOperationType.SubaccountTransfer => "transfer",
+        _ => "unknown"
+    };
+
+    private string GetTypeDisplayName(XtbCashOperationType type) => type switch
+    {
+        XtbCashOperationType.Deposit => "Depunere",
+        XtbCashOperationType.Withdrawal => "Retragere",
+        XtbCashOperationType.StockPurchase => "Cumparare",
+        XtbCashOperationType.StockSale => "Vanzare",
+        XtbCashOperationType.FreeFundsInterest => "Dobanda",
+        XtbCashOperationType.Dividend => "Dividend",
+        XtbCashOperationType.SubaccountTransfer => "Transfer",
+        _ => "Altele"
+    };
+
+    private string TruncateComment(string? comment)
+    {
+        if (string.IsNullOrEmpty(comment))
+            return "";
+
+        return comment.Length > 50 ? comment[..50] + "..." : comment;
+    }
+
+    private class SymbolStats
+    {
+        public int TransactionCount { get; set; }
+        public decimal TotalQuantity { get; set; }
+        public decimal TotalValue { get; set; }
+        public decimal AveragePrice { get; set; }
+    }
+}

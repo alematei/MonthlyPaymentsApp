@@ -1,0 +1,143 @@
+@page "/"
+@inject FinanceApiClient Api
+@inject AppStateService AppState
+@implements IDisposable
+
+@if (Balance != null)
+{
+    <div class="tab-content">
+        <div class="dashboard-grid">
+            <div class="card summary">
+                <h3>Sumar @AppState.GetMonthName() @AppState.SelectedYear</h3>
+                <table class="excel-table">
+                    <tbody>
+                        <tr>
+                            <td class="label">Total Venituri</td>
+                            <td class="value income">@FormatCurrency(Balance.TotalIncome) RON</td>
+                            <td class="formula">=SUM(Venituri)</td>
+                        </tr>
+                        <tr>
+                            <td class="label">Total Cheltuieli</td>
+                            <td class="value expense">@FormatCurrency(Balance.TotalExpenses) RON</td>
+                            <td class="formula">=SUM(Cheltuieli)</td>
+                        </tr>
+                        <tr>
+                            <td class="label">Cheltuieli Obligatorii</td>
+                            <td class="value">@FormatCurrency(Balance.TotalMandatoryExpenses) RON</td>
+                            <td class="formula">=SUMIF(Obligatoriu)</td>
+                        </tr>
+                        <tr>
+                            <td class="label">Cheltuieli Optionale</td>
+                            <td class="value">@FormatCurrency(Balance.TotalOptionalExpenses) RON</td>
+                            <td class="formula">=SUMIF(Optional)</td>
+                        </tr>
+                        <tr>
+                            <td class="label">Total Investitii</td>
+                            <td class="value investment">@FormatCurrency(Balance.TotalInvestments) RON</td>
+                            <td class="formula">=SUM(Investitii)</td>
+                        </tr>
+                        <tr class="separator"><td colspan="3"></td></tr>
+                        <tr class="highlight">
+                            <td class="label">Balanta Neta</td>
+                            <td class="value @(Balance.NetBalance >= 0 ? "positive" : "negative")">@FormatCurrency(Balance.NetBalance) RON</td>
+                            <td class="formula">=Venituri-Cheltuieli-Investitii</td>
+                        </tr>
+                        <tr class="highlight">
+                            <td class="label">Economii Potentiale</td>
+                            <td class="value positive">@FormatCurrency(Balance.Savings) RON</td>
+                            <td class="formula">=Venituri-CheltuieliObligatorii</td>
+                        </tr>
+                        <tr class="highlight">
+                            <td class="label">Disponibil Investitii</td>
+                            <td class="value">@FormatCurrency(Balance.AvailableForInvestment) RON</td>
+                            <td class="formula">=Economii-CheltuieliOptionale</td>
+                        </tr>
+                        <tr class="separator"><td colspan="3"></td></tr>
+                        <tr>
+                            <td class="label">Rata Economisire</td>
+                            <td class="value percent">@Balance.SavingsRate.ToString("F1")%</td>
+                            <td class="formula">=Economii/Venituri*100</td>
+                        </tr>
+                        <tr>
+                            <td class="label">Rata Datorii/Obligatii</td>
+                            <td class="value percent @(Balance.DebtRatio > 50 ? "warning" : "")">@Balance.DebtRatio.ToString("F1")%</td>
+                            <td class="formula">=CheltuieliObl/Venituri*100</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="card">
+                <h3>Portofoliu Total</h3>
+                <div class="big-number">@FormatCurrency(PortfolioValue) <span>Valoare</span></div>
+            </div>
+
+            <div class="card">
+                <h3>Cheltuieli pe Categorii</h3>
+                <table class="simple-table">
+                    <tbody>
+                        @foreach (var category in ExpensesByCategory)
+                        {
+                            <tr>
+                                <td>@category.Key</td>
+                                <td class="value">@FormatCurrency(category.Value) RON</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+
+            <div class="card">
+                <h3>Venituri pe Surse</h3>
+                <table class="simple-table">
+                    <tbody>
+                        @foreach (var source in IncomeBySource)
+                        {
+                            <tr>
+                                <td>@source.Key</td>
+                                <td class="value income">@FormatCurrency(source.Value) RON</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private MonthlyBalance? Balance;
+    private Dictionary<string, decimal> ExpensesByCategory = new();
+    private Dictionary<string, decimal> IncomeBySource = new();
+    private decimal PortfolioValue;
+
+    protected override async Task OnInitializedAsync()
+    {
+        AppState.OnChange += OnStateChanged;
+        await LoadData();
+    }
+
+    private async void OnStateChanged()
+    {
+        await LoadData();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadData()
+    {
+        Balance = await Api.GetMonthlyBalanceAsync(AppState.SelectedYear, AppState.SelectedMonth);
+        ExpensesByCategory = await Api.GetExpensesByCategoryAsync(AppState.SelectedYear, AppState.SelectedMonth);
+        IncomeBySource = await Api.GetIncomeBySourceAsync(AppState.SelectedYear, AppState.SelectedMonth);
+        PortfolioValue = await Api.GetPortfolioValueAsync();
+    }
+
+    private static string FormatCurrency(decimal amount)
+    {
+        return amount.ToString("N2", new System.Globalization.CultureInfo("ro-RO"));
+    }
+
+    public void Dispose()
+    {
+        AppState.OnChange -= OnStateChanged;
+    }
+}

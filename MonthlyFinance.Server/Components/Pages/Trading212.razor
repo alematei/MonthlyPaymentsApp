@@ -1,0 +1,571 @@
+@page "/trading212"
+@using MonthlyFinance.Server.Models
+@using MonthlyFinance.Server.Services.ImportingExternalData
+@inject ITrading212Service Trading212Service
+
+<div class="tab-content">
+    <div class="card">
+        <h3>Trading212 API</h3>
+        <div class="connection-status">
+            <span class="status-indicator @(Trading212Service.IsConfigured ? "connected" : "disconnected")"></span>
+            <span>Status: @(Trading212Service.IsConfigured ? "Configurat" : "Neconfigurat")</span>
+            @if (Trading212Service.IsConfigured)
+            {
+                <span class="logged-in-badge">Mediu: @Trading212Service.Environment</span>
+            }
+        </div>
+
+        @if (!Trading212Service.IsConfigured)
+        {
+            <div class="form-group">
+                <label>API Key</label>
+                <input type="text" @bind="ApiKey" placeholder="API Key" />
+            </div>
+            <div class="form-group">
+                <label>API Secret</label>
+                <input type="password" @bind="ApiSecret" placeholder="API Secret" />
+            </div>
+            <div class="form-group">
+                <label>
+                    <input type="checkbox" @bind="UseLiveEnvironment" />
+                    Mediu Live (real money)
+                </label>
+            </div>
+            <div class="form-row">
+                <button @onclick="Configure" disabled="@(string.IsNullOrWhiteSpace(ApiKey) || string.IsNullOrWhiteSpace(ApiSecret))">
+                    Configureaza
+                </button>
+            </div>
+        }
+        else
+        {
+            <div class="form-row">
+                <button class="btn-secondary" @onclick="ClearConfiguration">Deconecteaza</button>
+            </div>
+        }
+    </div>
+
+    @if (Trading212Service.IsConfigured)
+    {
+        <div class="card">
+            <h3>Sumar Cont</h3>
+            <div class="form-row">
+                <button @onclick="LoadAccountSummary" disabled="@IsLoadingAccount">
+                    @(IsLoadingAccount ? "Se incarca..." : "Incarca Sumar")
+                </button>
+            </div>
+
+            @if (AccountSummary != null)
+            {
+                <div class="summary-grid">
+                    <div class="summary-item">
+                        <span class="label">ID Cont</span>
+                        <span class="value">@AccountSummary.Id</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Valuta</span>
+                        <span class="value">@AccountSummary.Currency</span>
+                    </div>
+                    <div class="summary-item">
+                        <span class="label">Valoare Totala</span>
+                        <span class="value">@AccountSummary.TotalValue.ToString("N2") @AccountSummary.Currency</span>
+                    </div>
+                    @if (AccountSummary.Cash != null)
+                    {
+                        <div class="summary-item">
+                            <span class="label">Cash Disponibil</span>
+                            <span class="value income">@AccountSummary.Cash.AvailableToTrade.ToString("N2")</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="label">Cash in Pies</span>
+                            <span class="value">@AccountSummary.Cash.InPies.ToString("N2")</span>
+                        </div>
+                    }
+                    @if (AccountSummary.Investments != null)
+                    {
+                        <div class="summary-item">
+                            <span class="label">Valoare Investitii</span>
+                            <span class="value">@AccountSummary.Investments.CurrentValue.ToString("N2")</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="label">Cost Total</span>
+                            <span class="value">@AccountSummary.Investments.TotalCost.ToString("N2")</span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="label">P/L Nerealizat</span>
+                            <span class="value @(AccountSummary.Investments.UnrealizedProfitLoss >= 0 ? "income" : "expense")">
+                                @AccountSummary.Investments.UnrealizedProfitLoss.ToString("N2")
+                            </span>
+                        </div>
+                        <div class="summary-item">
+                            <span class="label">P/L Realizat</span>
+                            <span class="value @(AccountSummary.Investments.RealizedProfitLoss >= 0 ? "income" : "expense")">
+                                @AccountSummary.Investments.RealizedProfitLoss.ToString("N2")
+                            </span>
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+
+        <div class="card">
+            <h3>Pozitii</h3>
+            <div class="form-row">
+                <button @onclick="LoadPositions" disabled="@IsLoadingPositions">
+                    @(IsLoadingPositions ? "Se incarca..." : "Incarca Pozitii")
+                </button>
+            </div>
+
+            @if (Positions.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Ticker</th>
+                            <th>Nume</th>
+                            <th>Cantitate</th>
+                            <th>Pret Mediu</th>
+                            <th>Pret Curent</th>
+                            <th>Valoare</th>
+                            <th>P/L</th>
+                            <th>%</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var pos in Positions)
+                        {
+                            <tr>
+                                <td><strong>@pos.Instrument?.Ticker</strong></td>
+                                <td>@pos.Instrument?.Name</td>
+                                <td class="text-right">@pos.Quantity.ToString("N4")</td>
+                                <td class="text-right">@pos.AveragePricePaid.ToString("N4")</td>
+                                <td class="text-right">@pos.CurrentPrice.ToString("N4")</td>
+                                <td class="text-right">@pos.TotalValue.ToString("N2")</td>
+                                <td class="text-right @(pos.ProfitLoss >= 0 ? "income" : "expense")">
+                                    @pos.ProfitLoss.ToString("N2")
+                                </td>
+                                <td class="text-right @(pos.ProfitLossPercent >= 0 ? "income" : "expense")">
+                                    @pos.ProfitLossPercent.ToString("N2")%
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="5"><strong>TOTAL</strong></td>
+                            <td class="text-right"><strong>@Positions.Sum(p => p.TotalValue).ToString("N2")</strong></td>
+                            <td class="text-right @(Positions.Sum(p => p.ProfitLoss) >= 0 ? "income" : "expense")">
+                                <strong>@Positions.Sum(p => p.ProfitLoss).ToString("N2")</strong>
+                            </td>
+                            <td></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            }
+            else if (!IsLoadingPositions && PositionsLoaded)
+            {
+                <p class="empty">Nu exista pozitii deschise</p>
+            }
+        </div>
+
+        <div class="card">
+            <h3>Dividende</h3>
+            <div class="form-row">
+                <button @onclick="LoadDividends" disabled="@IsLoadingDividends">
+                    @(IsLoadingDividends ? "Se incarca..." : "Incarca Dividende")
+                </button>
+            </div>
+
+            @if (Dividends.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Data</th>
+                            <th>Ticker</th>
+                            <th>Cantitate</th>
+                            <th>Suma/Actiune</th>
+                            <th>Suma Totala</th>
+                            <th>Valuta</th>
+                            <th>Tip</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var div in Dividends.OrderByDescending(d => d.PaidOn).Take(50))
+                        {
+                            <tr>
+                                <td>@div.PaidOn.ToString("dd.MM.yyyy")</td>
+                                <td><strong>@div.Ticker</strong></td>
+                                <td class="text-right">@div.Quantity.ToString("N4")</td>
+                                <td class="text-right">@div.GrossAmountPerShare.ToString("N4")</td>
+                                <td class="text-right income">@div.Amount.ToString("N2")</td>
+                                <td>@div.Currency</td>
+                                <td>@div.Type</td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="4"><strong>TOTAL (@Dividends.Count dividende)</strong></td>
+                            <td class="text-right income"><strong>@Dividends.Sum(d => d.Amount).ToString("N2")</strong></td>
+                            <td colspan="2"></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            }
+            else if (!IsLoadingDividends && DividendsLoaded)
+            {
+                <p class="empty">Nu exista dividende</p>
+            }
+        </div>
+
+        <div class="card">
+            <h3>Tranzactii</h3>
+            <div class="form-row">
+                <button @onclick="LoadTransactions" disabled="@IsLoadingTransactions">
+                    @(IsLoadingTransactions ? "Se incarca..." : "Incarca Tranzactii")
+                </button>
+            </div>
+
+            @if (Transactions.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Data</th>
+                            <th>Tip</th>
+                            <th>Suma</th>
+                            <th>Valuta</th>
+                            <th>Referinta</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var tx in Transactions.OrderByDescending(t => t.DateTime).Take(50))
+                        {
+                            <tr>
+                                <td>@tx.DateTime.ToString("dd.MM.yyyy HH:mm")</td>
+                                <td>@tx.Type</td>
+                                <td class="text-right @(tx.Amount >= 0 ? "income" : "expense")">
+                                    @tx.Amount.ToString("N2")
+                                </td>
+                                <td>@tx.Currency</td>
+                                <td class="reference">@tx.Reference</td>
+                            </tr>
+                        }
+                    </tbody>
+                    <tfoot>
+                        <tr>
+                            <td colspan="2"><strong>TOTAL (@Transactions.Count tranzactii)</strong></td>
+                            <td class="text-right @(Transactions.Sum(t => t.Amount) >= 0 ? "income" : "expense")">
+                                <strong>@Transactions.Sum(t => t.Amount).ToString("N2")</strong>
+                            </td>
+                            <td colspan="2"></td>
+                        </tr>
+                    </tfoot>
+                </table>
+            }
+            else if (!IsLoadingTransactions && TransactionsLoaded)
+            {
+                <p class="empty">Nu exista tranzactii</p>
+            }
+        </div>
+
+        <div class="card">
+            <h3>Istoric Ordine</h3>
+            <div class="form-row">
+                <button @onclick="LoadHistoricalOrders" disabled="@IsLoadingOrders">
+                    @(IsLoadingOrders ? "Se incarca..." : "Incarca Istoric Ordine")
+                </button>
+            </div>
+
+            @if (HistoricalOrders.Any())
+            {
+                <table class="data-table">
+                    <thead>
+                        <tr>
+                            <th>Data</th>
+                            <th>Ticker</th>
+                            <th>Tip</th>
+                            <th>Side</th>
+                            <th>Cantitate</th>
+                            <th>Pret</th>
+                            <th>Valoare</th>
+                            <th>Status</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var order in HistoricalOrders.OrderByDescending(o => o.Order?.CreatedAt).Take(50))
+                        {
+                            <tr>
+                                <td>@order.Order?.CreatedAt.ToString("dd.MM.yyyy HH:mm")</td>
+                                <td><strong>@order.Order?.Ticker</strong></td>
+                                <td>@order.Order?.Type</td>
+                                <td class="@(order.Order?.Side == "BUY" ? "income" : "expense")">@order.Order?.Side</td>
+                                <td class="text-right">@order.Fill?.Quantity.ToString("N4")</td>
+                                <td class="text-right">@order.Fill?.Price.ToString("N4")</td>
+                                <td class="text-right">@order.Fill?.WalletImpact?.NetValue.ToString("N2")</td>
+                                <td>@order.Order?.Status</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+                <p class="info">Afisate primele 50 din @HistoricalOrders.Count ordine</p>
+            }
+            else if (!IsLoadingOrders && OrdersLoaded)
+            {
+                <p class="empty">Nu exista ordine in istoric</p>
+            }
+        </div>
+    }
+
+    @if (!string.IsNullOrEmpty(ErrorMessage))
+    {
+        <div class="card error-card">
+            <p>@ErrorMessage</p>
+        </div>
+    }
+</div>
+
+<style>
+    .connection-status {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        margin-bottom: 16px;
+        flex-wrap: wrap;
+    }
+
+    .status-indicator {
+        width: 12px;
+        height: 12px;
+        border-radius: 50%;
+        background: #dc3545;
+    }
+
+    .status-indicator.connected {
+        background: #28a745;
+    }
+
+    .logged-in-badge {
+        background: #28a745;
+        color: white;
+        padding: 4px 8px;
+        border-radius: 4px;
+        font-size: 12px;
+        margin-left: 8px;
+    }
+
+    .summary-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+        gap: 16px;
+        margin-top: 16px;
+    }
+
+    .summary-item {
+        background: #1a1a2e;
+        padding: 12px;
+        border-radius: 4px;
+    }
+
+    .summary-item .label {
+        display: block;
+        font-size: 12px;
+        color: #888;
+        margin-bottom: 4px;
+    }
+
+    .summary-item .value {
+        display: block;
+        font-size: 18px;
+        font-weight: bold;
+    }
+
+    .text-right {
+        text-align: right;
+    }
+
+    .income {
+        color: #28a745;
+    }
+
+    .expense {
+        color: #dc3545;
+    }
+
+    .error-card {
+        background: #2d1f1f;
+        border: 1px solid #dc3545;
+    }
+
+    .error-card p {
+        color: #dc3545;
+        margin: 0;
+    }
+
+    .reference {
+        font-family: monospace;
+        font-size: 11px;
+        color: #888;
+    }
+
+    .info {
+        font-size: 12px;
+        color: #888;
+        margin-top: 8px;
+    }
+</style>
+
+@code {
+    private string ApiKey = string.Empty;
+    private string ApiSecret = string.Empty;
+    private bool UseLiveEnvironment = false;
+
+    private bool IsLoadingAccount;
+    private bool IsLoadingPositions;
+    private bool IsLoadingDividends;
+    private bool IsLoadingTransactions;
+    private bool IsLoadingOrders;
+
+    private bool PositionsLoaded;
+    private bool DividendsLoaded;
+    private bool TransactionsLoaded;
+    private bool OrdersLoaded;
+
+    private string ErrorMessage = string.Empty;
+
+    private Trading212AccountSummary? AccountSummary;
+    private List<Trading212Position> Positions = new();
+    private List<Trading212Dividend> Dividends = new();
+    private List<Trading212Transaction> Transactions = new();
+    private List<Trading212HistoricalOrder> HistoricalOrders = new();
+
+    private void Configure()
+    {
+        try
+        {
+            Trading212Service.Configure(ApiKey, ApiSecret, UseLiveEnvironment);
+            ErrorMessage = string.Empty;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la configurare: {ex.Message}";
+        }
+    }
+
+    private void ClearConfiguration()
+    {
+        Trading212Service.ClearConfiguration();
+        AccountSummary = null;
+        Positions.Clear();
+        Dividends.Clear();
+        Transactions.Clear();
+        HistoricalOrders.Clear();
+        PositionsLoaded = false;
+        DividendsLoaded = false;
+        TransactionsLoaded = false;
+        OrdersLoaded = false;
+    }
+
+    private async Task LoadAccountSummary()
+    {
+        IsLoadingAccount = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            AccountSummary = await Trading212Service.GetAccountSummaryAsync();
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea sumarului: {ex.Message}";
+        }
+        finally
+        {
+            IsLoadingAccount = false;
+        }
+    }
+
+    private async Task LoadPositions()
+    {
+        IsLoadingPositions = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            Positions = await Trading212Service.GetPositionsAsync();
+            PositionsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea pozitiilor: {ex.Message}";
+        }
+        finally
+        {
+            IsLoadingPositions = false;
+        }
+    }
+
+    private async Task LoadDividends()
+    {
+        IsLoadingDividends = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            var response = await Trading212Service.GetDividendsAsync(limit: 50);
+            Dividends = response.Items;
+            DividendsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea dividendelor: {ex.Message}";
+        }
+        finally
+        {
+            IsLoadingDividends = false;
+        }
+    }
+
+    private async Task LoadTransactions()
+    {
+        IsLoadingTransactions = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            var response = await Trading212Service.GetTransactionsAsync(limit: 50);
+            Transactions = response.Items;
+            TransactionsLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea tranzactiilor: {ex.Message}";
+        }
+        finally
+        {
+            IsLoadingTransactions = false;
+        }
+    }
+
+    private async Task LoadHistoricalOrders()
+    {
+        IsLoadingOrders = true;
+        ErrorMessage = string.Empty;
+
+        try
+        {
+            var response = await Trading212Service.GetHistoricalOrdersAsync(limit: 50);
+            HistoricalOrders = response.Items;
+            OrdersLoaded = true;
+        }
+        catch (Exception ex)
+        {
+            ErrorMessage = $"Eroare la incarcarea ordinelor: {ex.Message}";
+        }
+        finally
+        {
+            IsLoadingOrders = false;
+        }
+    }
+}

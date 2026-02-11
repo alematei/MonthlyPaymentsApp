@@ -1,0 +1,895 @@
+@page "/expenses"
+@using MonthlyFinance.Server.Services.ImportingExternalData
+@inject FinanceApiClient Api
+@inject AppStateService AppState
+@inject ICachedExchangeRateService CachedRates
+@inject IRevolutService RevolutService
+@inject IBcrStatementService BcrService
+@inject IBtStatementService BtService
+@inject ICategoryRuleService CategoryRuleService
+@inject ICategoryService CategoryService
+@implements IDisposable
+
+<div class="tab-content">
+    <div class="card">
+        <div class="card-header-row">
+            <h3>Cheltuieli - @AppState.GetMonthName() @AppState.SelectedYear</h3>
+            <div class="header-actions">
+                <button @onclick="OpenAddDialog">Adauga Cheltuiala</button>
+                <button class="btn-import" @onclick="OpenImportDialog">Import CSV</button>
+            </div>
+        </div>
+        <table class="data-table expenses-table">
+            <thead>
+                <tr>
+                    <th>Categorie</th>
+                    <th>Suma</th>
+                    <th>Obligatoriu</th>
+                    <th>Recurent</th>
+                    <th>Platit</th>
+                    <th>Data Plata</th>
+                    <th>Actiuni</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var expense in ExpensesList)
+                {
+                    <tr>
+                        <td>@expense.Category</td>
+                        <td class="value expense">
+                            @FormatCurrency(expense.Amount) @expense.Currency
+                            @if (expense.Currency != "RON")
+                            {
+                                <br/><span class="ron-value">(@FormatCurrency(expense.RonAmount ?? expense.Amount) RON)</span>
+                            }
+                        </td>
+                        <td>@(expense.IsMandatory ? "Da" : "Nu")</td>
+                        <td>@(expense.IsRecurring ? "Da" : "Nu")</td>
+                        <td>
+                            @if (expense.IsPaid)
+                            {
+                                <span class="status-paid">Da</span>
+                            }
+                            else
+                            {
+                                <button class="btn-pay" @onclick="() => PayExpense(expense.Id)">Plateste</button>
+                            }
+                        </td>
+                        <td>@(expense.PaymentDate?.ToString("dd.MM.yyyy") ?? "-")</td>
+                        <td class="actions">
+                            <button class="btn-edit" @onclick="() => OpenEditDialog(expense)">Editeaza</button>
+                            <button class="btn-delete" @onclick="() => DeleteExpense(expense.Id)">Sterge</button>
+                        </td>
+                    </tr>
+                }
+                @if (!ExpensesList.Any())
+                {
+                    <tr><td colspan="7" class="empty">Nu exista cheltuieli pentru aceasta luna</td></tr>
+                }
+            </tbody>
+            <tfoot>
+                <tr>
+                    <td><strong>TOTAL (RON)</strong></td>
+                    <td class="value expense"><strong>@FormatCurrency(TotalExpenses) RON</strong></td>
+                    <td colspan="5"></td>
+                </tr>
+            </tfoot>
+        </table>
+    </div>
+</div>
+
+@if (ShowAddDialog)
+{
+    <div class="dialog-overlay" @onclick="CloseAddDialog">
+        <div class="dialog" @onclick:stopPropagation="true">
+            <div class="dialog-header">
+                <h3>Adauga Cheltuiala</h3>
+                <button class="dialog-close" @onclick="CloseAddDialog">&times;</button>
+            </div>
+            <div class="dialog-body">
+                <div class="form-group">
+                    <label>Categorie</label>
+                    <select @bind="NewExpense.Category">
+                        <option value="">-- Selecteaza categoria --</option>
+                        @foreach (var cat in ExpenseCategories)
+                        {
+                            <option value="@cat.Name">@cat.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Suma</label>
+                    <input type="number" placeholder="0.00" @bind="NewExpense.Amount" />
+                </div>
+                <div class="form-group">
+                    <label>Valuta</label>
+                    <select value="@NewExpense.Currency" @onchange="OnNewExpenseCurrencyChanged">
+                        <option value="RON">RON</option>
+                        <option value="EUR">EUR</option>
+                        <option value="USD">USD</option>
+                        <option value="GBP">GBP</option>
+                    </select>
+                </div>
+                @if (NewExpense.Currency != "RON")
+                {
+                    <div class="form-group">
+                        <label>Curs Valutar (1 @NewExpense.Currency = X RON)</label>
+                        <input type="number" step="0.0001" placeholder="0.0000" @bind="NewExpenseExchangeRate" />
+                        <span class="hint">Curs BNR din @(BnrRates?.Date.ToString("dd.MM.yyyy") ?? "N/A")</span>
+                    </div>
+                }
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" @bind="NewExpense.IsMandatory" />
+                        Obligatoriu
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" @bind="NewExpense.IsRecurring" />
+                        Cheltuiala Recurenta
+                    </label>
+                </div>
+                @if (NewExpense.IsRecurring)
+                {
+                    <div class="form-group">
+                        <label>Ziua din luna</label>
+                        <input type="number" min="1" max="28" placeholder="1-28" @bind="RecurringDayOfMonth" />
+                        <span class="hint">Alegeti intre 1-28 pentru a evita probleme cu lunile scurte</span>
+                    </div>
+                    <div class="form-group">
+                        <label>Perioada (numar de luni)</label>
+                        <input type="number" min="1" max="60" placeholder="ex: 12" @bind="RecurringMonths" />
+                    </div>
+                }
+                else
+                {
+                    <div class="form-group">
+                        <label>Data Platii</label>
+                        <input type="date" @bind="NewExpenseDate" />
+                    </div>
+                }
+            </div>
+            <div class="dialog-footer">
+                @if (NewExpense.IsRecurring)
+                {
+                    <button @onclick="AddExpense">Adauga @RecurringMonths Cheltuieli</button>
+                }
+                else
+                {
+                    <button @onclick="AddExpense">Adauga</button>
+                }
+                <button class="btn-secondary" @onclick="CloseAddDialog">Anuleaza</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (ShowEditDialog)
+{
+    <div class="dialog-overlay" @onclick="CloseEditDialog">
+        <div class="dialog" @onclick:stopPropagation="true">
+            <div class="dialog-header">
+                <h3>Editeaza Cheltuiala</h3>
+                <button class="dialog-close" @onclick="CloseEditDialog">&times;</button>
+            </div>
+            <div class="dialog-body">
+                <div class="form-group">
+                    <label>Categorie</label>
+                    <select @bind="EditingExpense.Category">
+                        <option value="">-- Selecteaza categoria --</option>
+                        @foreach (var cat in ExpenseCategories)
+                        {
+                            <option value="@cat.Name">@cat.Name</option>
+                        }
+                    </select>
+                </div>
+                <div class="form-group">
+                    <label>Suma</label>
+                    <input type="number" placeholder="0.00" @bind="EditingExpense.Amount" />
+                </div>
+                <div class="form-group">
+                    <label>Valuta</label>
+                    <select value="@EditingExpense.Currency" @onchange="OnEditExpenseCurrencyChanged">
+                        <option value="RON">RON</option>
+                        <option value="EUR">EUR</option>
+                        <option value="USD">USD</option>
+                        <option value="GBP">GBP</option>
+                    </select>
+                </div>
+                @if (EditingExpense.Currency != "RON")
+                {
+                    <div class="form-group">
+                        <label>Curs Valutar (1 @EditingExpense.Currency = X RON)</label>
+                        <input type="number" step="0.0001" placeholder="0.0000" @bind="EditingExpenseExchangeRate" />
+                        <span class="hint">Curs BNR din @(BnrRates?.Date.ToString("dd.MM.yyyy") ?? "N/A")</span>
+                    </div>
+                }
+                <div class="form-group">
+                    <label>Data</label>
+                    <input type="date" @bind="EditingExpense.Date" />
+                </div>
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" @bind="EditingExpense.IsMandatory" />
+                        Obligatoriu
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" @bind="EditingExpense.IsRecurring" />
+                        Cheltuiala Recurenta
+                    </label>
+                </div>
+                <div class="form-group">
+                    <label class="checkbox-label">
+                        <input type="checkbox" @bind="EditingExpense.IsPaid" />
+                        Platit
+                    </label>
+                </div>
+                @if (EditingExpense.IsPaid)
+                {
+                    <div class="form-group">
+                        <label>Data Platii</label>
+                        <input type="date" @bind="EditingExpensePaymentDate" />
+                    </div>
+                }
+            </div>
+            <div class="dialog-footer">
+                <button @onclick="SaveEditedExpense">Salveaza</button>
+                <button class="btn-secondary" @onclick="CloseEditDialog">Anuleaza</button>
+            </div>
+        </div>
+    </div>
+}
+
+@if (ShowImportDialog)
+{
+    <div class="dialog-overlay" @onclick="CloseImportDialog">
+        <div class="dialog dialog-xlarge" @onclick:stopPropagation="true">
+            <div class="dialog-header">
+                <h3>Import Extras Bancar (CSV)</h3>
+                <button class="dialog-close" @onclick="CloseImportDialog">&times;</button>
+            </div>
+            <div class="dialog-body import-dialog-body">
+                @* Step 1: Select bank and file *@
+                @if (ImportStep == 1)
+                {
+                    <div class="form-group">
+                        <label>Selecteaza Banca</label>
+                        <select @bind="SelectedBank" class="bank-select">
+                            <option value="">-- Alege banca --</option>
+                            <option value="revolut">Revolut</option>
+                            <option value="bcr">BCR (George Banking)</option>
+                            <option value="bt">BT (Banca Transilvania)</option>
+                        </select>
+                    </div>
+                    @if (!string.IsNullOrEmpty(SelectedBank))
+                    {
+                        <div class="form-group">
+                            <label>Fisier CSV</label>
+                            <div class="file-upload-container">
+                                <InputFile OnChange="OnImportFileSelected" accept=".csv" class="file-input" />
+                                @if (ImportSelectedFile != null)
+                                {
+                                    <div class="file-selected">
+                                        <span class="file-name">@ImportSelectedFile.Name</span>
+                                        <span class="file-size">(@FormatFileSize(ImportSelectedFile.Size))</span>
+                                    </div>
+                                }
+                            </div>
+                            <span class="hint">Selecteaza fisierul CSV exportat din aplicatia bancii</span>
+                        </div>
+                    }
+                    @if (!string.IsNullOrEmpty(ImportErrorMessage))
+                    {
+                        <div class="import-error">@ImportErrorMessage</div>
+                    }
+                }
+                @* Step 2: All transactions with category selection *@
+                else if (ImportStep == 2 && ImportTransactionItems.Any())
+                {
+                    <div class="import-summary">
+                        <p><strong>Tranzactii Importate (@ImportTransactionItems.Count)</strong></p>
+                        <div class="summary-row">
+                            <span class="matched">Categorizate: @ImportTransactionItems.Count(t => t.WasMatched)</span>
+                            <span class="unmatched">Necategorizate: @ImportTransactionItems.Count(t => !t.WasMatched)</span>
+                        </div>
+                        <p class="hint">Verifica si ajusteaza categoriile. Pentru tranzactiile necategorizate, bifarea "Salveaza Regula" va crea o regula pentru importuri viitoare.</p>
+                    </div>
+                    <div class="import-table-container">
+                        <table class="data-table import-table">
+                            <thead>
+                                <tr>
+                                    <th>Data</th>
+                                    <th>Descriere</th>
+                                    <th>Suma</th>
+                                    <th>Categorie</th>
+                                    <th>Obligatoriu</th>
+                                    <th>Salveaza Regula</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var item in ImportTransactionItems.OrderByDescending(t => t.Transaction.Date))
+                                {
+                                    <tr class="@(item.WasMatched ? "" : "unmatched-row")">
+                                        <td>@item.Transaction.Date.ToString("dd.MM.yyyy")</td>
+                                        <td class="description-cell" title="@item.Transaction.Description">
+                                            @TruncateDescription(item.Transaction.Description)
+                                        </td>
+                                        <td class="text-right expense">-@item.Transaction.Amount.ToString("N2")</td>
+                                        <td>
+                                            <select @bind="item.SelectedCategoryId" class="category-select @(item.WasMatched ? "" : "unmatched-select")">
+                                                <option value="0">-- Selecteaza --</option>
+                                                @foreach (var cat in ExpenseCategories)
+                                                {
+                                                    <option value="@cat.Id">@cat.Name</option>
+                                                }
+                                            </select>
+                                        </td>
+                                        <td class="text-center">
+                                            <input type="checkbox" @bind="item.IsMandatory" />
+                                        </td>
+                                        <td class="text-center">
+                                            <input type="checkbox" @bind="item.SaveRule" disabled="@item.WasMatched" />
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <div class="bulk-action-row">
+                        <select @bind="ImportBulkCategoryId" class="category-select">
+                            <option value="0">-- Categorie pentru necategorizate --</option>
+                            @foreach (var cat in ExpenseCategories)
+                            {
+                                <option value="@cat.Id">@cat.Name</option>
+                            }
+                        </select>
+                        <button class="btn-secondary" @onclick="ApplyBulkCategoryToUnmatched" disabled="@(ImportBulkCategoryId == 0)">
+                            Aplica la Necategorizate
+                        </button>
+                    </div>
+                }
+                @* Step 3: Import result *@
+                else if (ImportStep == 3)
+                {
+                    <div class="import-result">
+                        @if (ImportFinalResult?.Success == true)
+                        {
+                            <p class="success-message">Import finalizat cu succes!</p>
+                            <p>Au fost importate @ImportFinalResult.ImportedCount cheltuieli.</p>
+                        }
+                        else
+                        {
+                            <p class="error-message">Import esuat.</p>
+                            @if (ImportFinalResult?.Errors.Any() == true)
+                            {
+                                @foreach (var error in ImportFinalResult.Errors.Take(5))
+                                {
+                                    <p class="error-item">@error</p>
+                                }
+                            }
+                        }
+                    </div>
+                }
+            </div>
+            <div class="dialog-footer">
+                @if (ImportStep == 1)
+                {
+                    <button @onclick="ProcessImportFile" disabled="@(string.IsNullOrEmpty(SelectedBank) || ImportSelectedFile == null || ImportIsLoading)">
+                        @(ImportIsLoading ? "Se proceseaza..." : "Continua")
+                    </button>
+                    <button class="btn-secondary" @onclick="CloseImportDialog">Anuleaza</button>
+                }
+                else if (ImportStep == 2)
+                {
+                    <button @onclick="ExecuteBankImport" disabled="@(!ImportTransactionItems.Any(t => t.SelectedCategoryId > 0))">
+                        Importa @ImportTransactionItems.Count(t => t.SelectedCategoryId > 0) Cheltuieli
+                    </button>
+                    <button class="btn-secondary" @onclick="() => ImportStep = 1">Inapoi</button>
+                }
+                else if (ImportStep == 3)
+                {
+                    <button @onclick="CloseImportDialog">Inchide</button>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private List<Expense> ExpensesList = new();
+    private List<ExpenseCategory> ExpenseCategories = new();
+    private decimal TotalExpenses;
+    private BnrExchangeRates? BnrRates;
+
+    // Add expense dialog
+    private bool ShowAddDialog;
+    private Expense NewExpense = new() { Currency = "RON" };
+    private decimal NewExpenseExchangeRate;
+    private DateTime NewExpenseDate = DateTime.Today;
+    private int RecurringDayOfMonth = 1;
+    private int RecurringMonths = 12;
+
+    // Edit expense dialog
+    private bool ShowEditDialog;
+    private Expense EditingExpense = new();
+    private decimal EditingExpenseExchangeRate;
+    private DateTime EditingExpensePaymentDate = DateTime.Today;
+    private int EditingExpenseId;
+
+    // Import dialog - Bank Import
+    private bool ShowImportDialog;
+    private int ImportStep = 1;
+    private string SelectedBank = string.Empty;
+    private IBrowserFile? ImportSelectedFile;
+    private bool ImportIsLoading;
+    private string ImportErrorMessage = string.Empty;
+    private CsvImportResult? ImportCsvResult;
+    private CsvImportResult? ImportFinalResult;
+    private List<ImportTransactionItem> ImportTransactionItems = new();
+    private int ImportBulkCategoryId = 0;
+    private const long MaxFileSize = 10 * 1024 * 1024; // 10 MB
+
+    protected override async Task OnInitializedAsync()
+    {
+        AppState.OnChange += OnStateChanged;
+        ExpenseCategories = await Api.GetExpenseCategoriesAsync();
+        BnrRates = CachedRates.GetCachedRates();
+        await LoadData();
+    }
+
+    private async void OnStateChanged()
+    {
+        await LoadData();
+        await InvokeAsync(StateHasChanged);
+    }
+
+    private async Task LoadData()
+    {
+        ExpensesList = await Api.GetExpensesAsync(AppState.SelectedYear, AppState.SelectedMonth);
+        var balance = await Api.GetMonthlyBalanceAsync(AppState.SelectedYear, AppState.SelectedMonth);
+        TotalExpenses = balance?.TotalExpenses ?? 0;
+    }
+
+    private decimal GetBnrRate(string currency)
+    {
+        if (BnrRates == null) return 1;
+        return currency switch
+        {
+            "EUR" => BnrRates.EUR,
+            "USD" => BnrRates.USD,
+            "GBP" => BnrRates.GBP,
+            _ => 1
+        };
+    }
+
+    // Add dialog methods
+    private void OpenAddDialog()
+    {
+        NewExpense = new Expense { Currency = "RON" };
+        NewExpenseExchangeRate = 1;
+        NewExpenseDate = DateTime.Today;
+        RecurringDayOfMonth = 1;
+        RecurringMonths = 12;
+        ShowAddDialog = true;
+    }
+
+    private void CloseAddDialog()
+    {
+        ShowAddDialog = false;
+    }
+
+    private void OnNewExpenseCurrencyChanged(ChangeEventArgs e)
+    {
+        var currency = e.Value?.ToString() ?? "RON";
+        NewExpense.Currency = currency;
+        NewExpenseExchangeRate = GetBnrRate(currency);
+    }
+
+    private async Task AddExpense()
+    {
+        if (string.IsNullOrWhiteSpace(NewExpense.Category) || NewExpense.Amount <= 0) return;
+
+        if (NewExpense.IsRecurring)
+        {
+            if (RecurringDayOfMonth < 1 || RecurringDayOfMonth > 28) return;
+            if (RecurringMonths < 1 || RecurringMonths > 60) return;
+
+            var startDate = new DateTime(AppState.SelectedYear, AppState.SelectedMonth, 1);
+
+            for (int i = 0; i < RecurringMonths; i++)
+            {
+                var targetDate = startDate.AddMonths(i);
+                var day = Math.Min(RecurringDayOfMonth, DateTime.DaysInMonth(targetDate.Year, targetDate.Month));
+
+                var expense = new Expense
+                {
+                    Category = NewExpense.Category,
+                    Amount = NewExpense.Amount,
+                    Currency = NewExpense.Currency,
+                    IsMandatory = NewExpense.IsMandatory,
+                    IsRecurring = true,
+                    IsPaid = false,
+                    Date = new DateTime(targetDate.Year, targetDate.Month, day)
+                };
+
+                // Calculate RON amount if foreign currency
+                if (expense.Currency != "RON")
+                {
+                    expense.ExchangeRate = NewExpenseExchangeRate;
+                    expense.RonAmount = expense.Amount * NewExpenseExchangeRate;
+                }
+                else
+                {
+                    expense.ExchangeRate = 1;
+                    expense.RonAmount = expense.Amount;
+                }
+
+                await Api.CreateExpenseAsync(expense);
+            }
+        }
+        else
+        {
+            NewExpense.Date = NewExpenseDate;
+            NewExpense.IsPaid = true; // Non-recurring expenses are already paid
+            NewExpense.PaymentDate = NewExpenseDate;
+
+            // Calculate RON amount if foreign currency
+            if (NewExpense.Currency != "RON")
+            {
+                NewExpense.ExchangeRate = NewExpenseExchangeRate;
+                NewExpense.RonAmount = NewExpense.Amount * NewExpenseExchangeRate;
+            }
+            else
+            {
+                NewExpense.ExchangeRate = 1;
+                NewExpense.RonAmount = NewExpense.Amount;
+            }
+
+            await Api.CreateExpenseAsync(NewExpense);
+        }
+
+        CloseAddDialog();
+        await LoadData();
+    }
+
+    private async Task DeleteExpense(int id)
+    {
+        await Api.DeleteExpenseAsync(id);
+        await LoadData();
+    }
+
+    private async Task PayExpense(int id)
+    {
+        await Api.MarkExpenseAsPaidAsync(id);
+        await LoadData();
+    }
+
+    // Edit dialog methods
+    private void OpenEditDialog(Expense expense)
+    {
+        EditingExpenseId = expense.Id;
+        EditingExpense = new Expense
+        {
+            Id = expense.Id,
+            Category = expense.Category,
+            Amount = expense.Amount,
+            Currency = expense.Currency,
+            Date = expense.Date,
+            IsMandatory = expense.IsMandatory,
+            IsRecurring = expense.IsRecurring,
+            IsPaid = expense.IsPaid,
+            PaymentDate = expense.PaymentDate,
+            Description = expense.Description,
+            ExchangeRate = expense.ExchangeRate,
+            RonAmount = expense.RonAmount
+        };
+        EditingExpenseExchangeRate = expense.ExchangeRate ?? GetBnrRate(expense.Currency);
+        EditingExpensePaymentDate = expense.PaymentDate ?? DateTime.Today;
+        ShowEditDialog = true;
+    }
+
+    private void CloseEditDialog()
+    {
+        ShowEditDialog = false;
+    }
+
+    private void OnEditExpenseCurrencyChanged(ChangeEventArgs e)
+    {
+        var currency = e.Value?.ToString() ?? "RON";
+        EditingExpense.Currency = currency;
+        EditingExpenseExchangeRate = GetBnrRate(currency);
+    }
+
+    private async Task SaveEditedExpense()
+    {
+        if (string.IsNullOrWhiteSpace(EditingExpense.Category) || EditingExpense.Amount <= 0) return;
+
+        // Calculate RON amount if foreign currency
+        if (EditingExpense.Currency != "RON")
+        {
+            EditingExpense.ExchangeRate = EditingExpenseExchangeRate;
+            EditingExpense.RonAmount = EditingExpense.Amount * EditingExpenseExchangeRate;
+        }
+        else
+        {
+            EditingExpense.ExchangeRate = 1;
+            EditingExpense.RonAmount = EditingExpense.Amount;
+        }
+
+        // Set PaymentDate based on IsPaid status
+        if (EditingExpense.IsPaid)
+        {
+            EditingExpense.PaymentDate = EditingExpensePaymentDate;
+        }
+        else
+        {
+            EditingExpense.PaymentDate = null;
+        }
+
+        await Api.UpdateExpenseAsync(EditingExpenseId, EditingExpense);
+        CloseEditDialog();
+        await LoadData();
+    }
+
+    // Import dialog methods
+    private void OpenImportDialog()
+    {
+        ImportStep = 1;
+        SelectedBank = string.Empty;
+        ImportSelectedFile = null;
+        ImportIsLoading = false;
+        ImportErrorMessage = string.Empty;
+        ImportCsvResult = null;
+        ImportFinalResult = null;
+        ImportTransactionItems.Clear();
+        ImportBulkCategoryId = 0;
+        ShowImportDialog = true;
+    }
+
+    private void CloseImportDialog()
+    {
+        ShowImportDialog = false;
+    }
+
+    private void OnImportFileSelected(InputFileChangeEventArgs e)
+    {
+        ImportSelectedFile = e.File;
+        ImportErrorMessage = string.Empty;
+    }
+
+    private async Task ProcessImportFile()
+    {
+        if (ImportSelectedFile == null || string.IsNullOrEmpty(SelectedBank))
+            return;
+
+        ImportIsLoading = true;
+        ImportErrorMessage = string.Empty;
+        ImportCsvResult = null;
+        ImportTransactionItems.Clear();
+
+        try
+        {
+            using var stream = ImportSelectedFile.OpenReadStream(maxAllowedSize: MaxFileSize);
+            using var memoryStream = new MemoryStream();
+            await stream.CopyToAsync(memoryStream);
+            memoryStream.Position = 0;
+
+            switch (SelectedBank)
+            {
+                case "revolut":
+                    var revolutResult = await RevolutService.ImportFromCsvAsync(memoryStream);
+                    if (revolutResult.Success)
+                    {
+                        // Convert Revolut operations to CsvImportResult format
+                        ImportCsvResult = new CsvImportResult
+                        {
+                            Success = true,
+                            Transactions = revolutResult.Operations
+                                .Where(o => o.Amount < 0) // Only expenses
+                                .Select(o => new ParsedTransaction
+                                {
+                                    Date = o.StartedDate,
+                                    Description = o.Description,
+                                    Amount = Math.Abs(o.Amount),
+                                    Currency = o.Currency,
+                                    IsExpense = true
+                                })
+                                .ToList()
+                        };
+                        // Apply database rules for Revolut (service doesn't do it internally)
+                        await ApplyDatabaseRulesAndBuildList();
+                    }
+                    else
+                    {
+                        ImportErrorMessage = revolutResult.ErrorMessage ?? "Import failed";
+                    }
+                    break;
+
+                case "bcr":
+                    // BCR service applies category rules internally
+                    ImportCsvResult = await BcrService.ImportFromCsvAsync(memoryStream);
+                    if (ImportCsvResult.Success)
+                        BuildAllTransactionItems();
+                    else
+                        ImportErrorMessage = string.Join("; ", ImportCsvResult.Errors);
+                    break;
+
+                case "bt":
+                    // BT service applies category rules internally
+                    ImportCsvResult = await BtService.ImportFromCsvAsync(memoryStream);
+                    if (ImportCsvResult.Success)
+                        BuildAllTransactionItems();
+                    else
+                        ImportErrorMessage = string.Join("; ", ImportCsvResult.Errors);
+                    break;
+            }
+
+            if (ImportCsvResult?.Success == true)
+                ImportStep = 2;
+        }
+        catch (Exception ex)
+        {
+            ImportErrorMessage = $"Eroare la import: {ex.Message}";
+        }
+        finally
+        {
+            ImportIsLoading = false;
+        }
+    }
+
+    private async Task ApplyDatabaseRulesAndBuildList()
+    {
+        if (ImportCsvResult == null) return;
+
+        // Apply rules - this modifies transactions in place
+        await CategoryRuleService.ApplyRulesAsync(ImportCsvResult.Transactions, SelectedBank);
+
+        // Build list with all expense transactions
+        BuildAllTransactionItems();
+    }
+
+    private void BuildAllTransactionItems()
+    {
+        if (ImportCsvResult == null) return;
+
+        // Build list with all expense transactions, pre-selecting category if matched
+        ImportTransactionItems = ImportCsvResult.Transactions
+            .Where(t => t.IsExpense)
+            .Select(t => {
+                var wasMatched = !string.IsNullOrEmpty(t.Category);
+                var categoryId = wasMatched
+                    ? ExpenseCategories.FirstOrDefault(c => c.Name == t.Category)?.Id ?? 0
+                    : 0;
+
+                return new ImportTransactionItem
+                {
+                    Transaction = t,
+                    SelectedCategoryId = categoryId,
+                    IsMandatory = t.IsMandatory ?? false,
+                    WasMatched = wasMatched,
+                    SaveRule = !wasMatched // Only suggest saving rule for unmatched
+                };
+            })
+            .ToList();
+    }
+
+    private void ApplyBulkCategoryToUnmatched()
+    {
+        if (ImportBulkCategoryId == 0) return;
+
+        foreach (var item in ImportTransactionItems.Where(t => !t.WasMatched))
+        {
+            item.SelectedCategoryId = ImportBulkCategoryId;
+        }
+
+        ImportBulkCategoryId = 0;
+    }
+
+    private async Task ExecuteBankImport()
+    {
+        if (!ImportTransactionItems.Any()) return;
+
+        var itemsToImport = ImportTransactionItems.Where(t => t.SelectedCategoryId > 0).ToList();
+        var result = new CsvImportResult { TotalRows = itemsToImport.Count };
+
+        foreach (var item in itemsToImport)
+        {
+            try
+            {
+                var category = ExpenseCategories.FirstOrDefault(c => c.Id == item.SelectedCategoryId);
+                var categoryName = category?.Name ?? "Import";
+
+                // Save rule for unmatched transactions if requested
+                if (!item.WasMatched && item.SaveRule && category != null)
+                {
+                    var exists = await CategoryRuleService.PatternExistsAsync(item.Transaction.Description, SelectedBank);
+                    if (!exists)
+                    {
+                        await CategoryRuleService.CreateFromTransactionAsync(
+                            item.Transaction.Description,
+                            item.SelectedCategoryId,
+                            item.IsMandatory,
+                            SelectedBank
+                        );
+                    }
+                }
+
+                var expense = new Expense
+                {
+                    Category = categoryName,
+                    Amount = item.Transaction.Amount,
+                    Currency = item.Transaction.Currency ?? "RON",
+                    Date = item.Transaction.Date,
+                    Description = item.Transaction.Description,
+                    IsMandatory = item.IsMandatory,
+                    IsRecurring = false,
+                    IsPaid = true,
+                    PaymentDate = item.Transaction.Date
+                };
+
+                if (expense.Currency != "RON")
+                {
+                    expense.ExchangeRate = GetBnrRate(expense.Currency);
+                    expense.RonAmount = expense.Amount * expense.ExchangeRate;
+                }
+                else
+                {
+                    expense.ExchangeRate = 1;
+                    expense.RonAmount = expense.Amount;
+                }
+
+                await Api.CreateExpenseAsync(expense);
+                result.ImportedCount++;
+            }
+            catch (Exception ex)
+            {
+                result.ErrorCount++;
+                result.Errors.Add($"Eroare la '{item.Transaction.Description}': {ex.Message}");
+            }
+        }
+
+        result.Success = result.ImportedCount > 0;
+        ImportFinalResult = result;
+        ImportStep = 3;
+
+        if (result.Success)
+        {
+            await LoadData();
+        }
+    }
+
+    private static string FormatFileSize(long bytes)
+    {
+        if (bytes < 1024) return $"{bytes} B";
+        if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+        return $"{bytes / (1024.0 * 1024.0):F1} MB";
+    }
+
+    private static string TruncateDescription(string? description)
+    {
+        if (string.IsNullOrEmpty(description)) return "";
+        return description.Length > 40 ? description[..40] + "..." : description;
+    }
+
+    private class ImportTransactionItem
+    {
+        public ParsedTransaction Transaction { get; set; } = new();
+        public int SelectedCategoryId { get; set; }
+        public bool IsMandatory { get; set; }
+        public bool SaveRule { get; set; } = true;
+        public bool WasMatched { get; set; } // True if category was automatically matched
+    }
+
+    private static string FormatCurrency(decimal amount)
+    {
+        return amount.ToString("N2", new System.Globalization.CultureInfo("ro-RO"));
+    }
+
+    public void Dispose()
+    {
+        AppState.OnChange -= OnStateChanged;
+    }
+}
